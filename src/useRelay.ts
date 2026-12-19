@@ -1,0 +1,227 @@
+import { useEffect, useRef, useState } from "react";
+import Peer, { type DataConnection, type MediaConnection } from "peerjs";
+const prefix = "relay-web-v1-";
+export const format = (s: string) => s.replace(/(\d{3})(?=\d)/g, "$1 ");
+function readHistory() {
+  try {
+    const rows: unknown = JSON.parse(localStorage.relayHistory || "[]");
+    return Array.isArray(rows) ? rows.filter(row => typeof row?.id === "string" && /^\d{9}$/.test(row.id) && typeof row.date === "string").slice(0,30) : [];
+  } catch { return []; }
+}
+export function useRelay(notify: (s: string) => void) {
+  const [id] = useState(() =>
+    String(
+      100000000 + (crypto.getRandomValues(new Uint32Array(1))[0] % 900000000),
+    ),
+  );
+  const [online, setOnline] = useState(false),
+    [phase, setPhase] = useState(""),
+    [other, setOther] = useState(""),
+    [received, setReceived] = useState(""),
+    [stream, setStream] = useState<MediaStream>();
+  const [source, setSource] = useState<MediaStream>();
+  const picking = useRef(false);
+  const [history, setHistory] = useState<{ id: string; date: string }[]>(() =>
+    readHistory(),
+  );
+  const peer = useRef<Peer | null>(null),
+    conn = useRef<DataConnection | null>(null),
+    media = useRef<MediaConnection | null>(null),
+    capture = useRef<MediaStream | null>(null),
+    accepted = useRef(false),
+    outgoing = useRef(false);
+  function end(message = "") {
+    const c = conn.current;
+    conn.current = null;
+    accepted.current = false;
+    c?.close();
+    const call = media.current;
+    media.current = null;
+    call?.close();
+    setSource(undefined);
+    capture.current?.getTracks().forEach((t) => t.stop());
+    capture.current = null;
+    setReceived("");
+    setStream(undefined);
+    setPhase("");
+    if (message) notify(message);
+  }
+  function bind(c: DataConnection, out: boolean) {
+    if (conn.current || !/^relay-web-v1-\d{9}$/.test(c.peer)) {
+      c.close();
+      return;
+    }
+    conn.current = c;
+    outgoing.current = out;
+    setOther(c.peer.slice(prefix.length));
+    if (out) setPhase("wait");
+    else if (c.open) setPhase("incoming");
+    else {
+      setPhase("opening");
+      c.on("open", () => { if (conn.current === c) setPhase("incoming"); });
+    }
+    c.on("close", () => {
+      if (conn.current === c) end("Соединение закрыто");
+    });
+    c.on("error", () => {
+      if (conn.current === c) end("Ошибка соединения");
+    });
+    c.on("data", (d) => {
+      if (conn.current !== c) return;
+      if (d === "ok" && out && !accepted.current) {
+        accepted.current = true;
+        setPhase("active");
+      } else if (
+        accepted.current &&
+        typeof d === "string" &&
+        d.startsWith("text:")
+      )
+        setReceived(d.slice(5, 4005));
+    });
+  }
+  useEffect(() => {
+    // React development remounts must not register the same peer twice.
+    let dispose: (() => void) | undefined;
+    const start = window.setTimeout(() => {
+      const p = new Peer(prefix + id, import.meta.env.VITE_LOCAL_PEER === "1" && import.meta.env.DEV
+        ? { host: "127.0.0.1", port: 9000, secure: false, config: { iceServers: [{ urls: "stun:127.0.0.1:3478" }] } }
+        : {});
+      peer.current = p;
+      p.on("open", () => setOnline(true));
+      p.on("disconnected", () => setOnline(false));
+      p.on("connection", (c) => bind(c, false));
+      p.on("error", (e) => {
+        if (conn.current && !accepted.current)
+          end("Устройство недоступно. Проверьте ID.");
+        if (e.type === "network") setOnline(false);
+      });
+      p.on("call", (m) => {
+        if (
+          !accepted.current ||
+          !outgoing.current ||
+          conn.current?.peer !== m.peer ||
+          media.current
+        ) {
+          m.close();
+          return;
+        }
+        media.current = m;
+        m.on("stream", (s) => { if (media.current === m) setStream(s); });
+        m.on("close", () => {
+          if (media.current !== m) return;
+          media.current = null;
+          setStream(undefined);
+        });
+        m.answer();
+      });
+      const timer = setInterval(() => {
+        if (p.disconnected && !p.destroyed) p.reconnect();
+      }, 6000);
+      const stop = () => end();
+      window.addEventListener("pagehide", stop);
+      dispose = () => {
+        window.removeEventListener("pagehide", stop);
+        clearInterval(timer);
+        end();
+        p.destroy();
+      };
+    }, 0);
+    return () => {
+      clearTimeout(start);
+      dispose?.();
+    };
+  }, [id]);
+  useEffect(() => {
+    if (phase === "wait" || phase === "incoming" || phase === "opening") {
+      const t = setTimeout(() => end("Время ожидания истекло"), 45000);
+      return () => clearTimeout(t);
+    }
+    if (phase === "active")
+      setHistory((h) =>
+        [{ id: other, date: new Date().toLocaleString("ru") }, ...h].slice(
+          0,
+          30,
+        ),
+      );
+  }, [phase, other]);
+  useEffect(() => {
+    try { localStorage.relayHistory = JSON.stringify(history); } catch { /* private browsing */ }
+  }, [history]);
+  function connect(target: string) {
+    if (target.length !== 9) return notify("Введите 9 цифр ID");
+    if (target === id) return notify("Введите ID другого устройства");
+    if (!online) return notify("Нет связи с сервером. Повторите позже.");
+    bind(peer.current!.connect(prefix + target, { reliable: true }), true);
+  }
+  function accept() {
+    if (!conn.current?.open) return notify("Канал ещё не готов");
+    accepted.current = true;
+    conn.current.send("ok");
+    setPhase("active");
+  }
+  async function share() {
+    const c = conn.current;
+    if (!accepted.current || outgoing.current || picking.current || capture.current) return;
+    if (!navigator.mediaDevices?.getDisplayMedia)
+      return notify(
+        "Этот браузер не поддерживает показ экрана. Попробуйте с компьютера.",
+      );
+    try {
+      picking.current = true;
+      const s = await navigator.mediaDevices.getDisplayMedia({
+        video: { frameRate: 30 },
+        audio: false,
+      });
+      if (!c || conn.current !== c) {
+        s.getTracks().forEach((t) => t.stop());
+        return;
+      }
+      capture.current = s;
+      setSource(s);
+      s.getVideoTracks()[0].onended = () => {
+        if (capture.current === s) stopShare();
+      };
+    } catch {
+      notify("Показ экрана не начат");
+    } finally {
+      picking.current = false;
+    }
+  }
+  function stopShare() {
+    const call = media.current;
+    media.current = null;
+    call?.close();
+    capture.current?.getTracks().forEach(t => t.stop());
+    capture.current = null;
+    setSource(undefined);
+  }
+  function broadcast(filtered: MediaStream) {
+    const c = conn.current;
+    if (!c?.open || !accepted.current || outgoing.current || !capture.current || media.current) return false;
+    const call = peer.current?.call(c.peer, filtered);
+    if (!call) return false;
+    media.current = call;
+    const closed = () => { if (media.current === call) stopShare(); };
+    call.on("close", closed);
+    call.on("error", closed);
+    return true;
+  }
+  return {
+    source, stopShare, broadcast,
+    id,
+    online,
+    phase,
+    other,
+    received,
+    setReceived,
+    stream,
+    history,
+    setHistory,
+    end,
+    connect,
+    accept,
+    share,
+    outgoing: outgoing.current,
+    send: (s: string) => conn.current?.send("text:" + s),
+  };
+}

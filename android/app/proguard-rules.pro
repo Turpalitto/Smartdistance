@@ -1,0 +1,6 @@
+-keep class org.webrtc.** { *; }
+-keep class dadb.** { *; }
+-keepattributes *Annotation*, InnerClasses
+-dontwarn org.slf4j.**
+-dontwarn io.ktor.**
+-dontwarn org.webrtc.**

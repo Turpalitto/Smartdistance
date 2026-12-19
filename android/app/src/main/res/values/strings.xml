@@ -1,0 +1,9 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_name">Smartdistance</string>
+    <string name="a11y_label">Smartdistance — удалённое управление</string>
+    <string name="a11y_description">Позволяет доверенному устройству, которому вы дали разрешение, выполнять жесты и навигацию на этом телефоне. Работает только во время активной сессии, которую вы можете прервать в любой момент.</string>
+    <string name="notif_channel">Активная сессия управления</string>
+    <string name="notif_title">Это устройство управляется удалённо</string>
+    <string name="notif_stop">Отключить</string>
+</resources>

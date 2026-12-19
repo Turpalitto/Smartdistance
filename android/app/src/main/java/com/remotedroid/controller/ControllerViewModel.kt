@@ -1,0 +1,233 @@
+package com.remotedroid.controller
+
+import com.remotedroid.core.AutoQuality
+import com.remotedroid.core.Access
+import android.app.Application
+import android.os.Build
+import androidx.lifecycle.AndroidViewModel
+import androidx.lifecycle.viewModelScope
+import com.remotedroid.BuildConfig
+import com.remotedroid.core.DisplayInfo
+import com.remotedroid.core.ErrorMsg
+import com.remotedroid.core.Global
+import com.remotedroid.core.GlobalAction
+import com.remotedroid.core.Hello
+import com.remotedroid.core.LinkStats
+import com.remotedroid.core.Msg
+import com.remotedroid.core.Pinch
+import com.remotedroid.core.Profile
+import com.remotedroid.core.Quality
+import com.remotedroid.core.RtcPeer
+import com.remotedroid.core.Scroll
+import com.remotedroid.core.Sig
+import com.remotedroid.core.Signaling
+import com.remotedroid.core.Touch
+import com.remotedroid.core.TouchAction
+import com.remotedroid.core.WsSignaling
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.flow.launchIn
+import kotlinx.coroutines.flow.onEach
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.update
+import kotlinx.coroutines.launch
+import org.webrtc.PeerConnection
+import org.webrtc.VideoTrack
+
+/** Куда подключаемся. QR, ссылка и ввод ID сводятся к Cloud; NSD, IP:порт и хотспот — к Lan. */
+sealed interface Target {
+    data class Cloud(val id: String, val pass: String) : Target
+    data class Lan(val host: String, val port: Int, val pass: String) : Target
+}
+
+enum class Phase { IDLE, CONNECTING, WAITING_CONSENT, NEGOTIATING, LIVE, ERROR }
+
+data class CtlUi(
+    val phase: Phase = Phase.IDLE,
+    val message: String? = null,
+    val device: String = "",
+    val remoteW: Int = 0,
+    val remoteH: Int = 0,
+    val stats: LinkStats = LinkStats(),
+    val automatic: Boolean = true,
+    val profile: Profile = Profile.BALANCED,
+    val access: Access = Access(),
+    val reconnecting: Boolean = false,
+)
+
+class ControllerViewModel(app: Application) : AndroidViewModel(app) {
+    val ui = MutableStateFlow(CtlUi())
+    val video = MutableStateFlow<VideoTrack?>(null)
+
+    private val adaptation = AutoQuality()
+    private var sig: Signaling? = null
+    private var peer: RtcPeer? = null
+    private var remote = ""
+    private var pass = ""
+    private var lanOnly = false
+    private var dropJob: Job? = null
+    private var signals: Job? = null
+    private var generation = 0
+
+    // ───────── подключение ─────────
+
+    fun connect(t: Target) {
+        if (ui.value.phase !in listOf(Phase.IDLE, Phase.ERROR)) return
+        if (t is Target.Lan && (!BuildConfig.DEBUG || !com.remotedroid.core.validLan(t.host, t.port))) {
+            return fail("Для локального теста нужен частный IPv4-адрес и debug-сборка")
+        }
+        if (t is Target.Cloud && BuildConfig.SIGNALING_URL.isBlank()) return fail("Сервер по ID не настроен")
+        disconnect(silent = true)
+        ui.value = CtlUi(phase = Phase.CONNECTING, message = "Подключаемся…")
+        val (s, to, pw) = when (t) {
+            is Target.Cloud -> Triple<WsSignaling, String, String>(WsSignaling(BuildConfig.SIGNALING_URL), t.id.filter(Char::isDigit), t.pass)
+            is Target.Lan -> Triple<WsSignaling, String, String>(WsSignaling("ws://${t.host}:${t.port}/ws", autoReconnect = false), "host", t.pass)
+        }
+        sig = s; remote = to; pass = pw
+        lanOnly = t is Target.Lan // в LAN не обращаемся к STUN — работает без интернета
+        signals = s.inbox.onEach { if (sig === s) onSignal(it) }.launchIn(viewModelScope)
+        s.open()
+        // таймаут ожидания решения владельца
+        viewModelScope.launch {
+            delay(45_000)
+            if (sig === s && ui.value.phase in listOf(Phase.CONNECTING, Phase.WAITING_CONSENT)) fail("Нет ответа от устройства")
+        }
+    }
+
+    private fun onSignal(s: Sig) {
+        if (!lanOnly && s.from != null && s.from != remote) return
+        when (s.type) {
+            "open" -> {
+                if (ui.value.phase == Phase.CONNECTING) {
+                    this.sig?.send(Sig("connect", to = remote, pass = pass, name = Build.MODEL))
+                    ui.update { it.copy(phase = Phase.WAITING_CONSENT, message = "Ждём разрешения владельца…") }
+                }
+            }
+            "accepted" -> if (ui.value.phase == Phase.WAITING_CONSENT) startPeer()
+            "rejected" -> fail("Владелец отклонил запрос")
+            "error" -> when (s.reason) {
+                "bad_pass" -> fail("Неверный пароль")
+                "busy" -> fail("Устройство занято другой сессией")
+                "not_found" -> fail("Устройство с таким ID не найдено или не в сети")
+                "rate_limited" -> fail("Слишком много попыток. Подождите")
+                "network" -> fail("Нет связи с сервером")
+                else -> fail("Ошибка: ${s.reason}")
+            }
+            "answer", "ice" -> peer?.onSignal(s)
+            "bye" -> { disconnect(silent = true); ui.value = CtlUi(phase = Phase.ERROR, message = "Сессия завершена владельцем") }
+        }
+    }
+
+    private fun startPeer() {
+        ui.update { it.copy(phase = Phase.NEGOTIATING, message = "Устанавливаем защищённый канал…") }
+        val p = RtcPeer(getApplication(), sig!!, remote, isHost = false, lanOnly = lanOnly, listener = listener(generation))
+        peer = p
+        viewModelScope.launch {
+            delay(25_000)
+            if (peer === p && ui.value.phase == Phase.NEGOTIATING) fail("Не удалось согласовать видеоканал")
+        }
+        viewModelScope.launch { runCatching { p.startOffer() }.onFailure { if (peer === p) fail("Не удалось начать сессию") } }
+    }
+
+    private fun listener(token: Int) = object : RtcPeer.Listener {
+        override fun onConnection(state: PeerConnection.PeerConnectionState) {
+            viewModelScope.launch {
+                if (token != generation) return@launch
+                when (state) {
+                    PeerConnection.PeerConnectionState.DISCONNECTED -> {
+                        ui.update { it.copy(reconnecting = true) }
+                        dropJob?.cancel()
+                        dropJob = viewModelScope.launch { delay(10_000); fail("Соединение потеряно") }
+                    }
+                    PeerConnection.PeerConnectionState.CONNECTED -> { dropJob?.cancel(); ui.update { it.copy(reconnecting = false) } }
+                    PeerConnection.PeerConnectionState.FAILED -> viewModelScope.launch { fail("Соединение не удалось") }
+                    else -> Unit
+                }
+            }
+        }
+
+        override fun onChannelOpen() {
+            viewModelScope.launch {
+                if (token != generation) return@launch
+                val p = peer ?: return@launch
+                ui.update { it.copy(phase = Phase.LIVE, message = null) }
+                setProfile(ui.value.profile)
+                p.startStats { st ->
+                    viewModelScope.launch {
+                        if (peer === p) {
+                            ui.update { it.copy(stats = st) }
+                            val state = ui.value
+                            if (state.automatic && !state.reconnecting) {
+                                val next = adaptation.sample(state.profile, st.rttMs, st.lossPct, st.packets)
+                                if (next != state.profile) setProfile(next)
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        override fun onMessage(msg: Msg) {
+            viewModelScope.launch {
+                if (token != generation) return@launch
+                when (msg) {
+                    is Access -> ui.update { it.copy(access = msg) }
+                    is Hello -> ui.update { it.copy(device = msg.device, remoteW = msg.w, remoteH = msg.h) }
+                    is DisplayInfo -> ui.update { it.copy(remoteW = msg.w, remoteH = msg.h) }
+                    is ErrorMsg -> ui.update { it.copy(message = msg.text) }
+                    else -> Unit
+                }
+            }
+        }
+
+        override fun onVideo(track: VideoTrack) {
+            viewModelScope.launch { if (token == generation) video.value = track }
+        }
+    }
+
+    private fun fail(text: String) {
+        disconnect(silent = true)
+        ui.value = CtlUi(phase = Phase.ERROR, message = text)
+    }
+
+    fun disconnect(silent: Boolean = false) {
+        generation++
+        signals?.cancel()
+        signals = null
+        adaptation.reset()
+        dropJob?.cancel()
+        remote.takeIf { it.isNotEmpty() }?.let { sig?.send(Sig("bye", to = it)) }
+        peer?.close(); peer = null
+        video.value = null
+        sig?.close(); sig = null
+        remote = ""
+        if (!silent) ui.value = CtlUi()
+    }
+
+    override fun onCleared() = disconnect(silent = true)
+
+    // ───────── ввод ─────────
+
+    fun touch(action: Int, nx: Float, ny: Float) = peer?.send(Touch(action, nx, ny), fast = action == TouchAction.MOVE)
+    fun pinch(cx: Float, cy: Float, from: Float, to: Float) = peer?.send(Pinch(cx, cy, from, to))
+    fun scroll(x: Float, y: Float, dx: Float, dy: Float) = peer?.send(Scroll(x, y, dx, dy))
+    fun global(a: GlobalAction) = peer?.send(Global(a))
+
+    fun cycleQuality() {
+        val state = ui.value
+        adaptation.reset()
+        val auto = !state.automatic && state.profile == Profile.SAVER
+        ui.update { it.copy(automatic = auto) }
+        setProfile(when {
+            auto -> Profile.BALANCED
+            state.automatic -> Profile.ULTRA
+            else -> Profile.entries[state.profile.ordinal + 1]
+        })
+    }
+
+    private fun setProfile(p: Profile) {
+        ui.update { it.copy(profile = p) }
+        peer?.send(Quality(p.kbps, p.fps, p.scale))
+    }
+
+}

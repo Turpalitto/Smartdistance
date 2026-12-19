@@ -1,0 +1,246 @@
+package com.remotedroid.controller
+
+import android.app.Activity
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.core.Animatable
+import androidx.compose.animation.core.Spring
+import androidx.compose.animation.core.spring
+import androidx.compose.animation.core.tween
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.slideInVertically
+import androidx.compose.animation.slideOutVertically
+import androidx.compose.foundation.Canvas
+import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.gestures.awaitEachGesture
+import androidx.compose.foundation.gestures.awaitFirstDown
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.ArrowBack
+import androidx.compose.material.icons.automirrored.filled.List
+import androidx.compose.material.icons.filled.KeyboardArrowUp
+import androidx.compose.material.icons.filled.Home
+import androidx.compose.material.icons.filled.Close
+import androidx.compose.material.icons.filled.Settings
+import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Surface
+import androidx.compose.material3.Text
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.collectAsState
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.alpha
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.hapticfeedback.HapticFeedbackType
+import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalHapticFeedback
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import androidx.compose.ui.viewinterop.AndroidView
+import androidx.core.view.WindowCompat
+import androidx.core.view.WindowInsetsCompat
+import androidx.core.view.WindowInsetsControllerCompat
+import com.remotedroid.core.GlobalAction
+import com.remotedroid.core.Rtc
+import com.remotedroid.core.TouchAction
+import kotlinx.coroutines.launch
+import org.webrtc.RendererCommon
+import org.webrtc.SurfaceViewRenderer
+
+/** Полноэкранная сессия: видео Host + прозрачный слой жестов + плавающая панель. */
+@Composable
+fun RemoteScreen(vm: ControllerViewModel, onExit: () -> Unit) {
+    val ui by vm.ui.collectAsState()
+    val track by vm.video.collectAsState()
+    val ctx = LocalContext.current
+    val haptic = LocalHapticFeedback.current
+    val scope = rememberCoroutineScope()
+
+    var barOpen by remember { mutableStateOf(true) }
+    val ripple = remember { Animatable(1f) }
+    var ripplePos by remember { mutableStateOf(Offset.Zero) }
+
+    // иммерсивный режим на время сессии
+    DisposableEffect(Unit) {
+        val w = (ctx as Activity).window
+        val c = WindowInsetsControllerCompat(w, w.decorView)
+        WindowCompat.setDecorFitsSystemWindows(w, false)
+        c.systemBarsBehavior = WindowInsetsControllerCompat.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE
+        c.hide(WindowInsetsCompat.Type.systemBars())
+        onDispose { c.show(WindowInsetsCompat.Type.systemBars()); WindowCompat.setDecorFitsSystemWindows(w, true) }
+    }
+
+    val renderer = remember {
+        SurfaceViewRenderer(ctx).apply {
+            init(Rtc.eglBase.eglBaseContext, null)
+            setEnableHardwareScaler(true)
+            setScalingType(RendererCommon.ScalingType.SCALE_ASPECT_FIT)
+        }
+    }
+    DisposableEffect(track, renderer) {
+        track?.addSink(renderer)
+        onDispose { track?.removeSink(renderer) }
+    }
+    DisposableEffect(renderer) { onDispose { renderer.release() } }
+
+    Box(Modifier.fillMaxSize().background(Color.Black)) {
+        BoxWithConstraints(Modifier.fillMaxSize()) {
+            val bw = constraints.maxWidth.toFloat()
+            val bh = constraints.maxHeight.toFloat()
+            val aspect = if (ui.remoteH > 0) ui.remoteW.toFloat() / ui.remoteH else 9f / 19.5f
+            val (vw, vh) = if (bw / bh > aspect) (bh * aspect) to bh else bw to (bw / aspect)
+            val density = LocalDensity.current
+
+            Box(
+                Modifier
+                    .align(Alignment.Center)
+                    .size(with(density) { vw.toDp() }, with(density) { vh.toDp() })
+            ) {
+                AndroidView(factory = { renderer }, modifier = Modifier.fillMaxSize())
+
+                // слой жестов: нормализованные координаты → Host
+                Box(
+                    Modifier.fillMaxSize().pointerInput(vm, ui.access.seconds > 0) {
+                        if (ui.access.seconds == 0) return@pointerInput
+                        awaitEachGesture {
+                            val first = awaitFirstDown(requireUnconsumed = false)
+                            val w = size.width.toFloat(); val h = size.height.toFloat()
+                            fun nx(o: Offset) = (o.x / w).coerceIn(0f, 1f)
+                            fun ny(o: Offset) = (o.y / h).coerceIn(0f, 1f)
+                            fun dist(a: Offset, b: Offset) = (a - b).getDistance()
+
+                            ripplePos = first.position
+                            scope.launch { ripple.snapTo(0f); ripple.animateTo(1f, tween(420)) }
+                            haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+
+                            var started = false; var multi = false
+                            var last = first.position
+                            var d0 = 0f; var d1 = 0f; var ctr = Offset.Zero
+
+                            while (true) {
+                                // 45 мс «окно»: если второй палец успеет — это щипок, а не тап
+                                val ev = if (!started && !multi) withTimeoutOrNull(45) { awaitPointerEvent() } else awaitPointerEvent()
+                                if (ev == null) { vm.touch(TouchAction.DOWN, nx(first.position), ny(first.position)); started = true; continue }
+                                val pressed = ev.changes.filter { it.pressed }
+                                if (pressed.size >= 2) {
+                                    if (!multi) {
+                                        multi = true
+                                        if (started) vm.touch(TouchAction.CANCEL, nx(last), ny(last))
+                                        d0 = dist(pressed[0].position, pressed[1].position)
+                                    }
+                                    d1 = dist(pressed[0].position, pressed[1].position)
+                                    ctr = (pressed[0].position + pressed[1].position) / 2f
+                                } else if (!multi) {
+                                    val c = ev.changes.firstOrNull { it.id == first.id }
+                                    if (c != null) {
+                                        last = c.position
+                                        if (c.pressed) {
+                                            if (!started && dist(last, first.position) > viewConfiguration.touchSlop) {
+                                                vm.touch(TouchAction.DOWN, nx(first.position), ny(first.position)); started = true
+                                            }
+                                            if (started) vm.touch(TouchAction.MOVE, nx(last), ny(last))
+                                        }
+                                    }
+                                }
+                                ev.changes.forEach { it.consume() }
+                                if (pressed.isEmpty()) break
+                            }
+                            if (multi) {
+                                if (d0 > 8f) vm.pinch(nx(ctr), ny(ctr), d0 / w, d1 / w)
+                            } else {
+                                if (!started) vm.touch(TouchAction.DOWN, nx(first.position), ny(first.position))
+                                vm.touch(TouchAction.UP, nx(last), ny(last))
+                            }
+                        }
+                    }
+                )
+
+                // ripple-подсветка касания
+                Canvas(Modifier.fillMaxSize()) {
+                    val p = ripple.value
+                    if (p < 1f) drawCircle(Color.White.copy(alpha = 0.35f * (1f - p)), radius = 18.dp.toPx() + 36.dp.toPx() * p, center = ripplePos)
+                }
+            }
+        }
+
+        // HUD качества
+        Text(
+            "${ui.access.label}\n${ui.stats.rttMs} мс · ${ui.stats.fps} fps · ${"%.1f".format(ui.stats.kbps / 1000f)} Мбит · ${"%.1f".format(ui.stats.lossPct)}% потерь\n${if (ui.automatic) "Авто · " else ""}${ui.profile.name} · ${ui.stats.route}" +
+                if (ui.reconnecting) " · переподключение…" else "",
+            color = Color.White.copy(0.75f), fontSize = 11.sp,
+            modifier = Modifier.align(Alignment.BottomCenter).padding(22.dp)
+                .background(Color.Black.copy(0.35f), RoundedCornerShape(8.dp)).padding(horizontal = 8.dp, vertical = 3.dp),
+        )
+
+        // плавающая панель (spring)
+        Box(Modifier.align(Alignment.TopCenter).padding(top = 8.dp)) {
+            AnimatedVisibility(
+                visible = barOpen,
+                enter = slideInVertically(spring(Spring.DampingRatioMediumBouncy, Spring.StiffnessMedium)) { -it } + fadeIn(),
+                exit = slideOutVertically { -it } + fadeOut(),
+            ) {
+                Surface(shape = RoundedCornerShape(28.dp), tonalElevation = 8.dp, color = MaterialTheme.colorScheme.surface.copy(0.92f)) {
+                    Row(Modifier.padding(horizontal = 6.dp), horizontalArrangement = Arrangement.spacedBy(0.dp)) {
+                        if (ui.access.seconds > 0) {
+                        Tool("Назад", Icons.AutoMirrored.Filled.ArrowBack) { vm.global(GlobalAction.BACK) }
+                        Tool("Домой", Icons.Default.Home) { vm.global(GlobalAction.HOME) }
+                        Tool("Недавние приложения", Icons.AutoMirrored.Filled.List) { vm.global(GlobalAction.RECENTS) }
+                        }
+                        Tool("Сменить качество", Icons.Default.Settings) {
+                            vm.cycleQuality()
+                        }
+                        Tool("Завершить сеанс", Icons.Default.Close, tint = MaterialTheme.colorScheme.error) { vm.disconnect(); onExit() }
+                        Tool("Свернуть панель", Icons.Default.KeyboardArrowUp) { barOpen = false }
+                    }
+                }
+            }
+            if (!barOpen) {
+                Box(
+                    Modifier.size(width = 56.dp, height = 18.dp)
+                        .background(Color.White.copy(0.35f), RoundedCornerShape(9.dp))
+                        .clickable { barOpen = true }
+                )
+            }
+        }
+
+        ui.message?.let {
+            Text(it, color = Color.White, modifier = Modifier.align(Alignment.BottomCenter).padding(24.dp)
+                .background(Color(0xCC000000), RoundedCornerShape(12.dp)).padding(12.dp))
+        }
+    }
+
+
+    LaunchedEffect(ui.phase) { if (ui.phase == Phase.ERROR || ui.phase == Phase.IDLE) onExit() }
+}
+
+@Composable
+private fun Tool(label: String, icon: ImageVector, active: Boolean = false, tint: Color = Color.Unspecified, onClick: () -> Unit) {
+    IconButton(onClick) {
+        Icon(
+            icon, label,
+            tint = if (active) MaterialTheme.colorScheme.primary else if (tint != Color.Unspecified) tint else MaterialTheme.colorScheme.onSurface,
+            modifier = Modifier.size(22.dp).alpha(if (active) 1f else 0.9f),
+        )
+    }
+}
