@@ -14,8 +14,11 @@ import androidx.compose.animation.fadeOut
 import androidx.compose.animation.slideInVertically
 import androidx.compose.animation.slideOutVertically
 import androidx.compose.foundation.Canvas
+import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.material.icons.filled.KeyboardArrowDown
 import androidx.compose.foundation.background
-import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.awaitEachGesture
 import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.foundation.layout.Arrangement
@@ -237,12 +240,24 @@ fun RemoteScreen(vm: ControllerViewModel, onExit: () -> Unit) {
             add(listOfNotNull("Потери $loss", st.jitterBufferMs?.let { "Буфер $it мс" },
                 st.decodeMs?.let { "Декод. $it мс" }, st.freezes?.takeIf { it > 0 }?.let { "Зависаний $it" }).joinToString(" · "))
         }
-        Text(
-            summary.joinToString("\n"),
-            color = Color.White, fontSize = 12.sp,
-            modifier = Modifier.align(Alignment.BottomCenter).padding(18.dp)
-                .background(Color.Black.copy(0.65f), RoundedCornerShape(12.dp)).padding(horizontal = 12.dp, vertical = 7.dp),
-        )
+        var details by remember { mutableStateOf(false) }
+        val compact = if (ui.reconnecting) "Восстанавливаем связь…" else
+            "${st.fps} fps · ${st.rttMs.takeIf { it > 0 } ?: "—"} мс"
+        val status = if (details) summary.joinToString("\n") else "${ui.access.label} · $compact"
+        Surface(
+            onClick = { details = !details },
+            modifier = Modifier.align(Alignment.BottomCenter).padding(10.dp),
+            color = com.remotedroid.ui.Ink.copy(alpha = .94f), shape = RoundedCornerShape(18.dp)
+        ) {
+            Row(Modifier.heightIn(min = 48.dp, max = 180.dp).padding(horizontal = 14.dp),
+                verticalAlignment = Alignment.CenterVertically) {
+                Text(ui.message?.let { "$status\n$it" } ?: status,
+                    Modifier.weight(1f, fill = false).verticalScroll(rememberScrollState()).padding(vertical = 8.dp),
+                    color = Color.White, fontSize = 12.sp, lineHeight = 17.sp)
+                Icon(if (details) Icons.Default.KeyboardArrowDown else Icons.Default.KeyboardArrowUp,
+                    if (details) "Скрыть статистику" else "Подробнее о соединении", tint = com.remotedroid.ui.Mint)
+            }
+        }
 
         // плавающая панель (spring)
         Box(Modifier.align(Alignment.TopCenter).padding(top = 8.dp)) {
@@ -267,11 +282,15 @@ fun RemoteScreen(vm: ControllerViewModel, onExit: () -> Unit) {
                 }
             }
             if (!barOpen) {
-                Box(
-                    Modifier.size(width = 56.dp, height = 18.dp)
-                        .background(Color.White.copy(0.35f), RoundedCornerShape(9.dp))
-                        .clickable { barOpen = true }
-                )
+                Surface(shape = RoundedCornerShape(24.dp), color = MaterialTheme.colorScheme.surface) {
+                    Row {
+                        Tool("Развернуть панель", Icons.Default.KeyboardArrowDown) { barOpen = true }
+                        Tool("Завершить сеанс", Icons.Default.Close, tint = MaterialTheme.colorScheme.error) {
+                            vm.disconnect()
+                            onExit()
+                        }
+                    }
+                }
             }
         }
 
@@ -280,10 +299,6 @@ fun RemoteScreen(vm: ControllerViewModel, onExit: () -> Unit) {
                 shape = RoundedCornerShape(18.dp), color = MaterialTheme.colorScheme.surface.copy(alpha = 0.94f)) {
                 com.remotedroid.ui.SessionTools(tools, renderer)
             }
-        }
-        ui.message?.let {
-            Text(it, color = Color.White, modifier = Modifier.align(Alignment.BottomCenter).padding(24.dp)
-                .background(Color(0xCC000000), RoundedCornerShape(12.dp)).padding(12.dp))
         }
     }
 

@@ -1,7 +1,9 @@
 package com.remotedroid.ui
 
 import androidx.compose.runtime.saveable.rememberSaveable
-import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.*
+import androidx.compose.ui.Alignment
+import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.material3.Button
@@ -85,9 +87,18 @@ class MainActivity : ComponentActivity() {
         val a11y by Control.enabled.collectAsState()
         var scanning by remember { mutableStateOf(false) }
 
+        var scannerError by remember { mutableStateOf<String?>(null) }
+        scannerError?.let { message ->
+            AlertDialog(onDismissRequest = { scannerError = null },
+                title = { Text("Не удалось подключиться") }, text = { Text(message) },
+                confirmButton = { TextButton({ scannerError = null }) { Text("Закрыть") } })
+        }
         val preferences = remember { getSharedPreferences("permission_choices", MODE_PRIVATE) }
         val notifPerm = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { HostService.start(this) }
-        val camPerm = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { scanning = it }
+        val camPerm = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { allowed ->
+            scanning = allowed
+            if (!allowed) scannerError = "Для сканирования нужна камера. Можно подключиться по Wi-Fi или IP."
+        }
         var ticket by rememberSaveable { mutableStateOf<String?>(null) }
         var grant by rememberSaveable { mutableStateOf(false) }
         var voiceTicket by rememberSaveable { mutableStateOf<String?>(null) }
@@ -172,10 +183,27 @@ class MainActivity : ComponentActivity() {
         Crossfade(targetState = when { scanning -> 2; live -> 1; else -> 0 }, label = "root") { s ->
             when (s) {
                 1 -> RemoteScreen(vm, onExit = {})
-                2 -> QrScanner(onResult = { text ->
-                    scanning = false
-                    Invite.parse(Uri.parse(text))?.let(vm::connect)
-                })
+                2 -> Box(Modifier.fillMaxSize()) {
+                    BackHandler(enabled = scanning) { scanning = false }
+                    QrScanner(onResult = { text ->
+                        if (scanning) {
+                            scanning = false
+                            val invite = runCatching { Invite.parse(Uri.parse(text)) }.getOrNull()
+                            if (invite != null) vm.connect(invite)
+                            else scannerError = if (text.isBlank()) "Камера недоступна. Выберите Wi-Fi или IP."
+                                else "Это не приглашение Smartdistance. На втором телефоне откройте «Получить помощь» и создайте приглашение."
+                        }
+                    })
+                    Surface(Modifier.align(Alignment.BottomCenter).systemBarsPadding().padding(16.dp),
+                        shape = androidx.compose.foundation.shape.RoundedCornerShape(24.dp),
+                        color = Ink, contentColor = androidx.compose.ui.graphics.Color.White) {
+                        Column(Modifier.padding(16.dp), horizontalAlignment = Alignment.CenterHorizontally,
+                            verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                            Text("Наведите камеру на QR-код Smartdistance")
+                            Button({ scanning = false }, Modifier.fillMaxWidth()) { Text("Закрыть сканер") }
+                        }
+                    }
+                }
                 else -> HomeScreen(ctl, host, a11y, actions, remember(host.running, resumed) {
                     host.running && HostService.canShowControls(this)
                 })

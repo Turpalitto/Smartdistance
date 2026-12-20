@@ -31,15 +31,19 @@ import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
-import androidx.compose.material3.FilterChip
+import androidx.compose.foundation.background
+import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.selection.toggleable
+import androidx.compose.ui.semantics.Role
+import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.Switch
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.SnackbarHost
 import androidx.compose.material3.SnackbarHostState
-import androidx.compose.material3.Tab
-import androidx.compose.material3.TabRow
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
@@ -83,7 +87,7 @@ class HomeActions(
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun HomeScreen(ctl: CtlUi, host: HostUi, a11y: Boolean, actions: HomeActions, notifications: Boolean) {
-    var tab by remember { mutableIntStateOf(0) }
+    var tab by rememberSaveable { mutableIntStateOf(0) }
     LaunchedEffect(host.running) { if (host.running) tab = 1 }
     val snack = remember { SnackbarHostState() }
 
@@ -91,22 +95,25 @@ fun HomeScreen(ctl: CtlUi, host: HostUi, a11y: Boolean, actions: HomeActions, no
     LaunchedEffect(host.notice) { host.notice?.let { snack.showSnackbar(it) } }
 
     Scaffold(snackbarHost = { SnackbarHost(snack) }) { pad ->
-        Column(Modifier.padding(pad).fillMaxSize()) {
-            Text("Smartdistance", fontSize = 28.sp, fontWeight = FontWeight.Bold, modifier = Modifier.padding(20.dp, 20.dp, 20.dp, 4.dp))
-            Text(if (BuildConfig.ASSISTED) "Управление с разрешения владельца" else "Совместный просмотр", color = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.padding(horizontal = 20.dp))
-            if (BuildConfig.SIGNALING_URL.isNotEmpty() && !host.running && ctl.phase in listOf(Phase.IDLE, Phase.ERROR)) RelayDialog()
-            Spacer(Modifier.height(12.dp))
-            TabRow(selectedTabIndex = tab) {
-                Tab(tab == 0, { tab = 0 }, enabled = !host.running, text = { Text("Помочь") })
-                Tab(tab == 1, { tab = 1 }, enabled = ctl.phase in listOf(Phase.IDLE, Phase.ERROR), text = { Text("Получить помощь") })
+        Box(Modifier.fillMaxSize().padding(pad).imePadding(), contentAlignment = Alignment.TopCenter) {
+            Column(Modifier.widthIn(max = 620.dp).fillMaxSize()) {
+                if (!host.running) {
+                    if (androidx.compose.ui.platform.LocalConfiguration.current.screenHeightDp >= 440) BrandHeader()
+                    if (BuildConfig.SIGNALING_URL.isNotEmpty() && ctl.phase in listOf(Phase.IDLE, Phase.ERROR)) RelayDialog()
+                    Box(Modifier.padding(horizontal = 20.dp)) {
+                        Choices(listOf("Помочь", "Получить помощь"), tab,
+                            { it == 0 || ctl.phase in listOf(Phase.IDLE, Phase.ERROR) }) { tab = it }
+                    }
+                }
+                AnimatedContent(
+                    modifier = Modifier.weight(1f),
+                    targetState = tab, label = "tab",
+                    transitionSpec = {
+                        val dir = if (targetState > initialState) 1 else -1
+                        (slideInHorizontally { it * dir / 3 } + fadeIn()) togetherWith (slideOutHorizontally { -it * dir / 3 } + fadeOut())
+                    },
+                ) { t -> if (t == 0) ControllerTab(ctl, actions) else HostTab(host, a11y, actions, notifications) }
             }
-            AnimatedContent(
-                targetState = tab, label = "tab",
-                transitionSpec = {
-                    val dir = if (targetState > initialState) 1 else -1
-                    (slideInHorizontally { it * dir / 3 } + fadeIn()) togetherWith (slideOutHorizontally { -it * dir / 3 } + fadeOut())
-                },
-            ) { t -> if (t == 0) ControllerTab(ctl, actions) else HostTab(host, a11y, actions, notifications) }
         }
     }
 }
@@ -126,44 +133,58 @@ private fun ControllerTab(ctl: CtlUi, a: HomeActions) {
     val busy = ctl.phase in setOf(Phase.CONNECTING, Phase.WAITING_CONSENT, Phase.NEGOTIATING)
 
     Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(20.dp), verticalArrangement = Arrangement.spacedBy(14.dp)) {
-        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            listOf("ID", "Wi-Fi", "IP", "QR").forEachIndexed { i, t ->
-                FilterChip(method == i, { method = i }, label = { Text(t) })
+        if (!busy) {
+            ConnectionBanner()
+            val offset = if (BuildConfig.SIGNALING_URL.isBlank()) 1 else 0
+            Choices(listOf("ID", "Wi-Fi", "IP", "QR").drop(offset), method - offset, { true }) {
+                method = it + offset
             }
-        }
-
-        if (method != 3 && !busy) {
-            FilterChip(selected = withVoice, onClick = { withVoice = !withVoice },
-                label = { Text(if (withVoice) "С голосом · только просмотр" else "Добавить голос") })
-        }
-        Column(Modifier.animateContentSize(), verticalArrangement = Arrangement.spacedBy(12.dp)) {
-            when (method) {
-                0 -> if (BuildConfig.SIGNALING_URL.isEmpty()) {
-                    Text("Подключение по ID не настроено. Используйте Wi-Fi, IP или QR в доверенной локальной сети.")
-                } else {
-                    OutlinedTextField(id, { id = it.filter(Char::isDigit).take(9) }, label = { Text("ID устройства") },
-                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number), singleLine = true, modifier = Modifier.fillMaxWidth())
-                    PassField(pass) { pass = it }
-                    Button({ connect(Target.Cloud(id, pass)) }, enabled = !busy && id.length >= 9 && pass.length == 6, modifier = Modifier.fillMaxWidth()) { Text("Подключиться") }
-                }
-                1 -> {
-                    Text("Устройства в доверенной сети Wi-Fi", color = MaterialTheme.colorScheme.onSurfaceVariant)
-                    PassField(pass) { pass = it }
-                    if (found.isEmpty()) Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                        CircularProgressIndicator(Modifier.size(18.dp), strokeWidth = 2.dp); Text("Ищем…")
+            Column(Modifier.fillMaxWidth().background(MaterialTheme.colorScheme.surface, RoundedCornerShape(24.dp))
+                .animateContentSize().padding(18.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                when (method) {
+                    0 -> {
+                        OutlinedTextField(id, { id = it.filter(Char::isDigit).take(9) }, label = { Text("ID устройства") },
+                            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number), singleLine = true, modifier = Modifier.fillMaxWidth())
+                        PassField(pass) { pass = it }
+                        Button({ connect(Target.Cloud(id, pass)) }, enabled = id.length >= 9 && pass.length == 6, modifier = Modifier.fillMaxWidth()) { Text("Подключиться") }
                     }
-                    found.forEach { h -> LanRow(h, enabled = !busy && pass.length == 6) { connect(Target.Lan(h.host, h.port, pass)) } }
-                }
-                2 -> {
-                    Text("Точка доступа / Wi-Fi Direct: введите адрес Host (показан в его приложении)", color = MaterialTheme.colorScheme.onSurfaceVariant)
-                    OutlinedTextField(ip, { ip = it.trim() }, label = { Text("192.168.43.1:48620") }, singleLine = true, modifier = Modifier.fillMaxWidth())
-                    PassField(pass) { pass = it }
-                    Button({
-                        connect(Target.Lan(ip.substringBefore(':'), ip.substringAfter(':', "48620").toIntOrNull() ?: 48620, pass))
-                    }, enabled = !busy && ip.isNotBlank() && pass.length == 6, modifier = Modifier.fillMaxWidth()) { Text("Подключиться") }
-                }
-                3 -> Button(a.scanQr, enabled = !busy, modifier = Modifier.fillMaxWidth().height(56.dp)) { Text("Сканировать QR-код") }
+                    1 -> {
+                        Text("Подключите оба телефона к одной доверенной сети Wi-Fi.", color = MaterialTheme.colorScheme.onSurfaceVariant)
+                        PassField(pass) { pass = it }
+                        if (found.isEmpty()) Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                            CircularProgressIndicator(Modifier.size(18.dp), strokeWidth = 2.dp); Text("Ищем устройства…")
+                        }
+                        if (found.isEmpty()) Text("Если телефон не появился, выберите IP или QR.",
+                            style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                        else Text(if (pass.length == 6) "Выберите устройство" else "Введите код для подключения",
+                            style = MaterialTheme.typography.labelLarge)
+                        found.forEach { h -> LanRow(h, enabled = pass.length == 6) { connect(Target.Lan(h.host, h.port, pass)) } }
+                    }
+                    2 -> {
+                        Text("Введите адрес с экрана второго телефона.", color = MaterialTheme.colorScheme.onSurfaceVariant)
+                        OutlinedTextField(ip, { ip = it.trim() }, label = { Text("192.168.43.1:48620") }, singleLine = true, modifier = Modifier.fillMaxWidth())
+                        PassField(pass) { pass = it }
+                        Button({
+                            connect(Target.Lan(ip.substringBefore(':'), ip.substringAfter(':', "48620").toIntOrNull() ?: 48620, pass))
+                        }, enabled = ip.isNotBlank() && pass.length == 6, modifier = Modifier.fillMaxWidth()) { Text("Подключиться") }
+                    }
+                    3 -> {
+                        Text("Откройте QR-код на втором телефоне. Для сканирования понадобится камера.")
+                        Button(a.scanQr, modifier = Modifier.fillMaxWidth().heightIn(min = 52.dp)) { Text("Сканировать QR-код") }
+                    }
 
+                }
+            }
+            if (method != 3) Row(Modifier.fillMaxWidth().clip(RoundedCornerShape(20.dp))
+                .background(MaterialTheme.colorScheme.surface)
+                .toggleable(withVoice, role = Role.Switch) { withVoice = it }.padding(16.dp),
+                verticalAlignment = Alignment.CenterVertically) {
+                Column(Modifier.weight(1f)) {
+                    Text("Голосовая связь", fontWeight = FontWeight.SemiBold)
+                    Text("С голосом доступен только просмотр", style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant)
+                }
+                Switch(withVoice, onCheckedChange = null)
             }
         }
 
@@ -179,7 +200,9 @@ private fun ControllerTab(ctl: CtlUi, a: HomeActions) {
 
 @Composable
 private fun PassField(value: String, onChange: (String) -> Unit) =
-    OutlinedTextField(value, { onChange(it.filter(Char::isDigit).take(6)) }, label = { Text("Одноразовый пароль (6 цифр)") },
+    OutlinedTextField(value, { onChange(it.filter(Char::isDigit).take(6)) }, label = { Text("Код из 6 цифр") },
+        shape = RoundedCornerShape(16.dp),
+        textStyle = MaterialTheme.typography.titleLarge.copy(letterSpacing = 4.sp, fontFamily = FontFamily.Monospace),
         keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.NumberPassword), singleLine = true, modifier = Modifier.fillMaxWidth())
 
 @Composable
@@ -201,101 +224,108 @@ private fun HostTab(host: HostUi, a11y: Boolean, a: HomeActions, notifications: 
         if (host.running && host.streamingWith == null && (host.id != null || host.lanAddr != null)) qrBitmap(Invite.build(BuildConfig.SIGNALING_URL, host.id, host.pass, host.lanAddr)) else null
     }
 
-    LazyColumn(Modifier.fillMaxSize(), contentPadding = androidx.compose.foundation.layout.PaddingValues(20.dp), verticalArrangement = Arrangement.spacedBy(14.dp)) {
-        host.streamingWith?.let { who ->
+    androidx.compose.runtime.key(host.streamingWith != null, host.running) {
+        LazyColumn(Modifier.fillMaxSize(), contentPadding = androidx.compose.foundation.layout.PaddingValues(20.dp), verticalArrangement = Arrangement.spacedBy(14.dp)) {
+            host.streamingWith?.let { who ->
+                item {
+                    Card(colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.tertiaryContainer)) {
+                        Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                            Text(host.access.label, fontWeight = FontWeight.Bold)
+                            Text("Экран видит $who")
+                            Button(a.endSession, Modifier.fillMaxWidth().heightIn(min = 50.dp),
+                                colors = ButtonDefaults.buttonColors(containerColor = MaterialTheme.colorScheme.error,
+                                    contentColor = MaterialTheme.colorScheme.onError)) { Text("Завершить сеанс") }
+                            if (host.access.seconds > 0) {
+                                androidx.compose.material3.LinearProgressIndicator(progress = { host.access.seconds / 60f }, modifier = Modifier.fillMaxWidth())
+                                OutlinedButton(a.revoke) { Text("Оставить только просмотр") }
+                            }
+                            host.renewal?.let { ticket ->
+                                var confirm by remember(ticket) { mutableStateOf(false) }
+                                OutlinedButton({ confirm = true }) { Text("Снова разрешить управление") }
+                                if (confirm) AlertDialog(
+                                    onDismissRequest = { confirm = false },
+                                    title = { Text("Ещё минута управления?") },
+                                    text = { Text("«$who» сможет снова нажимать и выполнять жесты на всём телефоне до 60 секунд. Не разрешайте доступ по просьбе незнакомого человека.") },
+                                    confirmButton = { TextButton({
+                                        confirm = false
+                                        com.remotedroid.host.HostService.renew(ctx, ticket)
+                                    }) { Text("Разрешить на минуту") } },
+                                    dismissButton = { TextButton({ confirm = false }) { Text("Оставить просмотр") } }
+                                )
+                            }
+                            Text("${host.stats.rttMs} мс · ${host.stats.fps} fps · ${host.stats.kbps / 1000f} Мбит · ${host.stats.codec} ${host.stats.route}")
+                            host.tools?.let { SessionTools(it) }
+                        }
+                    }
+                }
+            }
+            if (host.streamingWith != null) return@LazyColumn
+            if (!host.running) item { ConnectionBanner(host = true) }
             item {
-                Card(colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.tertiaryContainer)) {
+                Card(Modifier.fillMaxWidth().animateContentSize(), shape = RoundedCornerShape(24.dp)) {
+                    Column(Modifier.padding(20.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                        if (!host.running) {
+                            Text(if (BuildConfig.ASSISTED) "Доступ по приглашению" else "Показать экран без управления", fontWeight = FontWeight.SemiBold, fontSize = 18.sp)
+                            Text(if (BuildConfig.ASSISTED) "Сначала вы увидите запрос. Управление на минуту можно разрешить при подключении. Локальный режим предназначен только для доверенного Wi-Fi." else "Собеседник сможет видеть экран только после вашего подтверждения. Удалённые нажатия недоступны. Используйте доверенную сеть Wi-Fi.", color = MaterialTheme.colorScheme.onSurfaceVariant)
+                            Button(a.startHost, Modifier.fillMaxWidth().heightIn(min = 52.dp)) { Text("Создать приглашение") }
+                        } else {
+                            if (BuildConfig.SIGNALING_URL.isNotEmpty()) {
+                                Text("Ваш ID", color = MaterialTheme.colorScheme.onSurfaceVariant)
+                                Text(host.id?.chunked(3)?.joinToString(" ") ?: "подключаемся…", fontSize = 34.sp, fontWeight = FontWeight.Bold, fontFamily = FontFamily.Monospace)
+                            }
+                            Text("Одноразовый код", color = MaterialTheme.colorScheme.onSurfaceVariant)
+                            Text(host.pass.chunked(3).joinToString(" "), Modifier.fillMaxWidth()
+                                .background(Ink, RoundedCornerShape(16.dp)).padding(14.dp),
+                                color = Mint, textAlign = androidx.compose.ui.text.style.TextAlign.Center,
+                                fontSize = 26.sp, letterSpacing = 2.sp, fontWeight = FontWeight.SemiBold, fontFamily = FontFamily.Monospace)
+                            host.lanAddr?.let { Text("В локальной сети: $it", fontSize = 13.sp, color = MaterialTheme.colorScheme.onSurfaceVariant) }
+                            Column(Modifier.fillMaxWidth()) {
+                                if (host.id != null) OutlinedButton({
+                                    val cm = ctx.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
+                                    cm.setPrimaryClip(ClipData.newPlainText("id", host.id ?: ""))
+                                }) { Text("Копировать ID") }
+                                OutlinedButton(a.stopHost, Modifier.fillMaxWidth()) { Text("Остановить приём") }
+                            }
+                        }
+                    }
+                }
+            }
+            if (BuildConfig.ASSISTED && (!a11y || (host.running && !notifications))) item {
+                Card(Modifier.fillMaxWidth()) {
                     Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                        Text(host.access.label, fontWeight = FontWeight.Bold)
-                        Text("Экран видит $who")
-                        host.tools?.let { SessionTools(it) }
-                        if (host.access.seconds > 0) {
-                            androidx.compose.material3.LinearProgressIndicator(progress = { host.access.seconds / 60f }, modifier = Modifier.fillMaxWidth())
-                            OutlinedButton(a.revoke) { Text("Оставить только просмотр") }
+                        Text("Сейчас доступен просмотр", fontWeight = FontWeight.SemiBold)
+                        if (!a11y) {
+                            Text("Чтобы разрешать жесты, сначала настройте службу Smartdistance.")
+                            OutlinedButton(a.openAccessibility) { Text("Настроить управление") }
                         }
-                        host.renewal?.let { ticket ->
-                            var confirm by remember(ticket) { mutableStateOf(false) }
-                            OutlinedButton({ confirm = true }) { Text("Снова разрешить управление") }
-                            if (confirm) AlertDialog(
-                                onDismissRequest = { confirm = false },
-                                title = { Text("Ещё минута управления?") },
-                                text = { Text("«$who» сможет снова нажимать и выполнять жесты на всём телефоне до 60 секунд. Не разрешайте доступ по просьбе незнакомого человека.") },
-                                confirmButton = { TextButton({
-                                    confirm = false
-                                    com.remotedroid.host.HostService.renew(ctx, ticket)
-                                }) { Text("Разрешить на минуту") } },
-                                dismissButton = { TextButton({ confirm = false }) { Text("Оставить просмотр") } }
-                            )
+                        if (host.running && !notifications) {
+                            Text("Для остановки управления из уведомления нужен доступ к уведомлениям сеанса.")
+                            OutlinedButton(a.openNotifications) { Text("Настройки уведомлений") }
                         }
-                        Text("${host.stats.rttMs} мс · ${host.stats.fps} fps · ${host.stats.kbps / 1000f} Мбит · ${host.stats.codec} ${host.stats.route}")
-                        Button(a.endSession) { Text("Отключить немедленно") }
                     }
                 }
             }
-        }
-        if (host.streamingWith != null) return@LazyColumn
-        host.receipt?.let { receipt ->
-            item {
-                Card(Modifier.fillMaxWidth(), colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.secondaryContainer)) {
-                    Column(Modifier.padding(18.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                        Text("Последний сеанс · ${receipt.seconds / 60} мин ${receipt.seconds % 60} с", fontWeight = FontWeight.Bold)
-                        Text(receipt.reason)
-                        if (BuildConfig.ASSISTED) Text("Принято команд за сеанс · ${receipt.actions}")
-                        Text("Одноразовый пароль заменён", style = MaterialTheme.typography.bodySmall)
+            if (qr != null) item {
+                Card(Modifier.fillMaxWidth()) {
+                    Column(Modifier.padding(20.dp).fillMaxWidth(), horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                        Text("Или отсканируйте QR на втором телефоне", color = MaterialTheme.colorScheme.onSurfaceVariant)
+                        Image(qr, "QR-код приглашения", Modifier.size(240.dp)
+                            .background(androidx.compose.ui.graphics.Color.White, RoundedCornerShape(16.dp)).padding(16.dp))
                     }
                 }
             }
-        }
-        item {
-            Card(Modifier.fillMaxWidth().animateContentSize(), shape = RoundedCornerShape(24.dp)) {
-                Column(Modifier.padding(20.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                    if (!host.running) {
-                        Text(if (BuildConfig.ASSISTED) "Разрешить удалённый доступ к этому телефону" else "Показать экран без управления", fontWeight = FontWeight.SemiBold, fontSize = 18.sp)
-                        Text(if (BuildConfig.ASSISTED) "Сначала вы увидите запрос. Управление на минуту можно разрешить при подключении. Локальный режим предназначен только для доверенного Wi-Fi." else "Собеседник сможет видеть экран только после вашего подтверждения. Удалённые нажатия недоступны. Используйте доверенную сеть Wi-Fi.", color = MaterialTheme.colorScheme.onSurfaceVariant)
-                        Button(a.startHost, Modifier.fillMaxWidth()) { Text("Начать приём подключений") }
-                    } else {
-                        if (BuildConfig.SIGNALING_URL.isNotEmpty()) {
-                            Text("Ваш ID", color = MaterialTheme.colorScheme.onSurfaceVariant)
-                            Text(host.id?.chunked(3)?.joinToString(" ") ?: "подключаемся…", fontSize = 34.sp, fontWeight = FontWeight.Bold, fontFamily = FontFamily.Monospace)
-                        }
-                        Text("Одноразовый пароль", color = MaterialTheme.colorScheme.onSurfaceVariant)
-                        Text(host.pass, fontSize = 28.sp, fontWeight = FontWeight.SemiBold, fontFamily = FontFamily.Monospace)
-                        host.lanAddr?.let { Text("В локальной сети: $it", fontSize = 13.sp, color = MaterialTheme.colorScheme.onSurfaceVariant) }
-                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                            if (host.id != null) OutlinedButton({
-                                val cm = ctx.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
-                                cm.setPrimaryClip(ClipData.newPlainText("id", host.id ?: ""))
-                            }) { Text("Копировать ID") }
-                            TextButton(a.stopHost) { Text("Остановить") }
+            host.receipt?.let { receipt ->
+                item {
+                    Card(Modifier.fillMaxWidth(), colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.secondaryContainer)) {
+                        Column(Modifier.padding(18.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                            Text("Последний сеанс · ${receipt.seconds / 60} мин ${receipt.seconds % 60} с", fontWeight = FontWeight.Bold)
+                            Text(receipt.reason)
+                            if (BuildConfig.ASSISTED) Text("Принято команд за сеанс · ${receipt.actions}")
+                            Text("Одноразовый пароль заменён", style = MaterialTheme.typography.bodySmall)
                         }
                     }
                 }
             }
         }
-        if (BuildConfig.ASSISTED && (!a11y || (host.running && !notifications))) item {
-            Card(Modifier.fillMaxWidth()) {
-                Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                    Text("Сейчас доступен просмотр", fontWeight = FontWeight.SemiBold)
-                    if (!a11y) {
-                        Text("Чтобы разрешать жесты, сначала настройте службу Smartdistance.")
-                        OutlinedButton(a.openAccessibility) { Text("Настроить управление") }
-                    }
-                    if (host.running && !notifications) {
-                        Text("Для остановки управления из уведомления нужен доступ к уведомлениям сеанса.")
-                        OutlinedButton(a.openNotifications) { Text("Настройки уведомлений") }
-                    }
-                }
-            }
-        }
-        if (qr != null) item {
-            Card(Modifier.fillMaxWidth()) {
-                Column(Modifier.padding(20.dp).fillMaxWidth(), horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                    Text("Или отсканируйте QR на втором телефоне", color = MaterialTheme.colorScheme.onSurfaceVariant)
-                    Image(qr, null, Modifier.size(220.dp).clip(RoundedCornerShape(12.dp)))
-                }
-            }
-        }
-
-
     }
 }
