@@ -64,7 +64,7 @@ dependencies {
 
     // Сигналинг в локальной сети (Host поднимает WS-сервер)
     implementation("io.ktor:ktor-server-cio:2.3.12")
-    implementation("io.ktor:ktor-server-websockets:2.3.12")
+    implementation("io.ktor:ktor-server-websockets:3.6.2")
 
 
     // QR: генерация и сканирование
