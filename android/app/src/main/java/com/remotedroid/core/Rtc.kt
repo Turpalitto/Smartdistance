@@ -78,7 +78,7 @@ internal class VideoMeter(private val sending: Boolean) {
     private data class Counters(
         val key: String, val timestampUs: Double, val bytes: Long, val packets: Long,
         val lost: Long?, val bufferDelay: Double?, val emitted: Long?, val freezes: Long?,
-        val decodeTime: Double?, val decoded: Long?,
+        val codecTime: Double?, val frames: Long?, val packetDelay: Double?,
     )
     private var prior: Counters? = null
 
@@ -122,7 +122,9 @@ internal class VideoMeter(private val sending: Boolean) {
         val now = Counters(
             "${stream.id}/${data["ssrc"]}/${pair?.id}", stream.timestampUs, bytes, packets, count("packetsLost"),
             (data["jitterBufferDelay"] as? Number)?.toDouble(), count("jitterBufferEmittedCount"), count("freezeCount"),
-            (data["totalDecodeTime"] as? Number)?.toDouble(), count("framesDecoded"),
+            (data[if (sending) "totalEncodeTime" else "totalDecodeTime"] as? Number)?.toDouble(),
+            count(if (sending) "framesEncoded" else "framesDecoded"),
+            (data["totalPacketSendDelay"] as? Number)?.toDouble(),
         )
         val old = prior
         prior = now
@@ -139,11 +141,16 @@ internal class VideoMeter(private val sending: Boolean) {
         val freezes = if (now.freezes != null && old.freezes != null && now.freezes >= old.freezes)
             (now.freezes - old.freezes).toInt() else null
 
-        val decoded = if (now.decoded != null && old.decoded != null) now.decoded - old.decoded else 0
-        val perFrame = if (decoded >= 10 && now.decodeTime != null && old.decodeTime != null)
-            1000.0 * (now.decodeTime - old.decodeTime) / decoded else null
+        val frames = if (now.frames != null && old.frames != null) now.frames - old.frames else 0
+        fun averageMs(current: Double?, previous: Double?, count: Long): Int? {
+            if (count < 10 || current == null || previous == null) return null
+            return ((current - previous) * 1000 / count).takeIf { it.isFinite() && it in 0.0..5000.0 }?.roundToInt()
+        }
+        val perFrame = averageMs(now.codecTime, old.codecTime, frames)
         return base.copy(
-            decodeMs = perFrame?.takeIf { it.isFinite() && it >= 0.0 }?.roundToInt(),
+            encodeMs = if (sending) perFrame else null,
+            decodeMs = if (sending) null else perFrame,
+            sendQueueMs = if (sending) averageMs(now.packetDelay, old.packetDelay, total) else null,
             kbps = ((bytes - old.bytes) * 8000.0 / elapsedUs).roundToInt(),
             lossPct = if (total > 0 && lost != null) lost * 100f / total else 0f,
             packets = total,

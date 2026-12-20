@@ -51,7 +51,7 @@ import com.remotedroid.core.BulkPhase
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import org.webrtc.PeerConnection
-import org.webrtc.ScreenCapturerAndroid
+import com.remotedroid.core.captureDimensions
 import org.webrtc.SurfaceTextureHelper
 import org.webrtc.VideoSource
 import org.webrtc.VideoTrack
@@ -123,7 +123,7 @@ class HostService : Service() {
     private var via: Signaling? = null
     private var remoteId: String? = null
     private var peerName = ""
-    private var capturer: ScreenCapturerAndroid? = null
+    private var capturer: ProjectionCapture? = null
     private var helper: SurfaceTextureHelper? = null
     private var source: VideoSource? = null
     private var track: VideoTrack? = null
@@ -135,6 +135,9 @@ class HostService : Service() {
     private var dropJob: Job? = null
     private var capW = 0
     private var capH = 0
+    private var region: Pair<Int, Int>? = null
+    private var captureScale = 1f
+    private var resizeJob: Job? = null
 
     override fun onBind(i: Intent?): IBinder? = null
 
@@ -257,14 +260,20 @@ class HostService : Service() {
         peer = rtc
 
         // захват экрана
+        region = null
+        captureScale = 1f
         val (w, h) = captureSize(); capW = w; capH = h
         val th = SurfaceTextureHelper.create("ScreenCapture", Rtc.eglBase.eglBaseContext).also { helper = it }
         val src = factory.createVideoSource(true).also { source = it }
-        val cap = ScreenCapturerAndroid(projection, object : MediaProjection.Callback() {
+        val cap = ProjectionCapture(this, th, src.capturerObserver, object : MediaProjection.Callback() {
+            override fun onCapturedContentResize(width: Int, height: Int) {
+                if (session !== p || width <= 0 || height <= 0) return
+                region = width to height
+                resizeCapture(rtc)
+            }
             override fun onStop() { scope.launch { if (session === p) endSession("Захват экрана остановлен") } }
         }).also { capturer = it }
-        cap.initialize(th, this, src.capturerObserver)
-        cap.startCapture(w, h, 60)
+        cap.start(projection, w, h)
         val t = factory.createVideoTrack("screen0", src).also { track = it }
         rtc.addVideoTrack(t)
 
@@ -285,12 +294,7 @@ class HostService : Service() {
                     endSession("Канал управления не открылся")
                     break
                 }
-                val (nw, nh) = captureSize()
-                if (nw != capW || nh != capH) {
-                    capW = nw; capH = nh
-                    cap.changeCaptureFormat(nw, nh, 60)
-                    rtc.send(DisplayInfo(nw, nh, rotation()))
-                }
+                if (region == null) resizeCapture(rtc)
             }
         }
     }
@@ -359,7 +363,12 @@ class HostService : Service() {
                         if (RemoteControlService.instance == null) revokeInput() else publishAccess()
                     }
                 }
-                rtc.startStats { st -> scope.launch { if (session === owner) ui.update { it.copy(stats = st) } } }
+                rtc.startStats { st -> scope.launch {
+                    if (session === owner) {
+                        ui.update { it.copy(stats = st) }
+                        st.encodeMs?.let { rtc.send(com.remotedroid.core.EncoderTiming(it, st.sendQueueMs), fast = true) }
+                    }
+                } }
             }
         }
 
@@ -374,7 +383,17 @@ class HostService : Service() {
                             msg.data == "bulk-v2" || msg.data == "resume-v1",
                             msg.data == "resume-v1"
                         ) else ui.value.tools?.receive(msg)
-                    is Quality -> if (msg.kbps in 300..12000 && msg.fps in 10..60 && msg.scale in 1f..3f) rtc.applyQuality(msg)
+                    is Quality -> if (msg.kbps in 300..12000 && msg.fps in 10..60 && msg.scale in 1f..3f) {
+                        // Do not resize twice (virtual display and encoder). Coalesce rapid profile changes.
+                        rtc.applyQuality(msg.copy(scale = 1f))
+                        if (captureScale != msg.scale) {
+                            captureScale = msg.scale
+                            if (resizeJob?.isActive != true) resizeJob = scope.launch {
+                                delay(250)
+                                if (session === owner) resizeCapture(rtc)
+                            }
+                        }
+                    }
                     is Ping -> rtc.send(Pong(msg.ts))
                     else -> {
                         if (getSystemService(android.app.KeyguardManager::class.java).isDeviceLocked) {
@@ -403,7 +422,8 @@ class HostService : Service() {
         remoteId?.let { via?.send(Sig("bye", to = it)) }
         ui.value.tools?.close()
         peer?.close(); peer = null
-        runCatching { capturer?.stopCapture() }; capturer?.dispose(); capturer = null
+        resizeJob?.cancel(); resizeJob = null
+        capturer?.close(); capturer = null
         track?.dispose(); track = null
         source?.dispose(); source = null
         helper?.dispose(); helper = null
@@ -510,12 +530,26 @@ class HostService : Service() {
     @Suppress("DEPRECATION")
     private fun rotation(): Int = getSystemService(WindowManager::class.java).defaultDisplay.rotation
 
-    /** Размер захвата: длинная сторона ≤ 1920, чётные значения. Нативное разрешение + даунскейл на лету делает RtpSender. */
+    /** Размер захвата: длинная сторона ≤ 1920, чётные значения. Масштаб применяется на виртуальном дисплее. */
     @Suppress("DEPRECATION")
     private fun captureSize(): Pair<Int, Int> {
+        region?.let { return captureDimensions(it.first, it.second, captureScale) }
         val dm = DisplayMetrics()
         getSystemService(WindowManager::class.java).defaultDisplay.getRealMetrics(dm)
-        val k = minOf(1f, 1920f / maxOf(dm.widthPixels, dm.heightPixels))
-        return ((dm.widthPixels * k).toInt() and 1.inv()) to ((dm.heightPixels * k).toInt() and 1.inv())
+        return captureDimensions(dm.widthPixels, dm.heightPixels, captureScale)
+    }
+
+    private fun resizeCapture(rtc: RtcPeer) {
+        val cap = capturer ?: return
+        try {
+            val (nw, nh) = captureSize()
+            if (nw == capW && nh == capH) return
+            cap.resize(nw, nh)
+            capW = nw
+            capH = nh
+            rtc.send(DisplayInfo(nw, nh, rotation()))
+        } catch (_: Exception) {
+            endSession("Не удалось изменить размер показа")
+        }
     }
 }

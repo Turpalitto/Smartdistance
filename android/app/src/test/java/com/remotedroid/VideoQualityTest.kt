@@ -1,5 +1,6 @@
 package com.remotedroid
 
+import com.remotedroid.core.encode
 import com.remotedroid.core.AutoQuality
 import com.remotedroid.core.LinkStats
 import com.remotedroid.core.Profile
@@ -74,7 +75,8 @@ class VideoQualityTest {
         stats["screen"] = RTCStats(time, "inbound-rtp", "screen", inbound)
         add("inbound-rtp", "voice", "kind" to "audio", "bytesReceived" to 10L)
         add("outbound-rtp", "out", "kind" to "video", "bytesSent" to 2 * bytes,
-            "packetsSent" to 2 * received)
+            "packetsSent" to 2 * received, "totalEncodeTime" to emitted * .018,
+            "framesEncoded" to emitted, "totalPacketSendDelay" to 2 * received * .051)
         return RTCStatsReport(time, stats)
     }
 
@@ -97,6 +99,10 @@ class VideoQualityTest {
         assertEquals(1, stats.freezes)
         val sent = outgoing.read(b)
         assertEquals(4000, sent.kbps)
+        assertEquals(18, sent.encodeMs)
+        assertEquals(51, sent.sendQueueMs)
+        assertNull(sent.decodeMs)
+        assertNull(stats.encodeMs)
         assertEquals(196L, sent.packets)
     }
 
@@ -124,5 +130,56 @@ class VideoQualityTest {
         repeat(12) {
             assertEquals(reduced, policy.sample(reduced, clean.copy(decodeMs = 15)))
         }
+    }
+
+    @Test fun protectsSixtyFpsWhenEncodeOrSendQueueIsSlow() {
+        for (sample in listOf(clean.copy(encodeMs = 18), clean.copy(sendQueueMs = 55))) {
+            val policy = AutoQuality()
+            var profile = Profile.ULTRA
+            repeat(6) { profile = policy.sample(profile, sample) }
+            assertEquals(Profile.COMPACT, profile)
+            assertEquals(60, profile.fps)
+            repeat(9) { assertEquals(profile, policy.sample(profile, clean)) }
+            assertEquals(Profile.BALANCED, policy.sample(profile, clean))
+        }
+    }
+
+    @Test fun scaleIsAppliedOnceAtSourceAndRotationPreservesEvenDimensions() {
+        fun size(w: Int, h: Int, p: Profile) = com.remotedroid.core.captureDimensions(w, h, p.scale)
+        assertEquals(1920 to 1080, size(3840, 2160, Profile.ULTRA))
+        assertEquals(810 to 1440, size(1080, 1920, Profile.BALANCED))
+        assertEquals(1080 to 608, size(1920, 1080, Profile.COMPACT))
+        assertEquals(720 to 1280, size(1080, 1920, Profile.SAVER))
+        for (p in Profile.entries) {
+            val (w, h) = size(1221, 2713, p)
+            assertEquals(h to w, size(2713, 1221, p))
+            assertTrue(w % 2 == 0 && h % 2 == 0 && h <= 1920)
+        }
+    }
+
+    @Test fun timingMessageRoundTripsWithAndWithoutPacketDelay() {
+        for (delay in listOf(null, 14)) {
+            val msg = com.remotedroid.core.EncoderTiming(12, delay)
+            assertEquals(msg, com.remotedroid.core.decodeMsg(msg.encode()))
+        }
+    }
+
+    @Test fun cadenceUsesElapsedTimeAndIgnoresDuplicateTimestamps() {
+        val meter = com.remotedroid.core.FrameCadence(0L)
+        repeat(60) { frame ->
+            val t = frame * 1_000_000_000L / 60
+            meter.frame(t, t)
+            meter.frame(t, t + 500000L)
+        }
+        val normal = meter.sample(1_000_000_000)
+        assertEquals(60.0, normal.fps, .01)
+        assertEquals(17, normal.p95Ms)
+        val idle = meter.sample(2_000_000_000)
+        assertEquals(0.0, idle.fps, .01)
+        assertNull(idle.p95Ms)
+        repeat(30) { meter.frame(2_000_000_000L + it, 2_000_000_000L + it * 40_000_000L) }
+        val slow = meter.sample(3_200_000_000L)
+        assertEquals(25.0, slow.fps, .01)
+        assertEquals(40, slow.p95Ms)
     }
 }

@@ -1,6 +1,9 @@
 package com.remotedroid.controller
 
 import android.app.Activity
+import android.view.SurfaceHolder
+import com.remotedroid.core.FrameCadence
+import com.remotedroid.core.Cadence
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.Spring
@@ -98,9 +101,36 @@ fun RemoteScreen(vm: ControllerViewModel, onExit: () -> Unit) {
             setScalingType(RendererCommon.ScalingType.SCALE_ASPECT_FIT)
         }
     }
+    val meter = remember(track) { FrameCadence(System.nanoTime()) }
+    var cadence by remember(track) { mutableStateOf<Cadence?>(null) }
+    LaunchedEffect(meter) {
+        while (track != null) {
+            kotlinx.coroutines.delay(1000)
+            cadence = meter.sample(System.nanoTime())
+        }
+    }
     DisposableEffect(track, renderer) {
-        track?.addSink(renderer)
-        onDispose { track?.removeSink(renderer) }
+        val sink = org.webrtc.VideoSink { frame ->
+            meter.frame(frame.timestampNs, System.nanoTime())
+            renderer.onFrame(frame)
+        }
+        track?.addSink(sink)
+        onDispose { track?.removeSink(sink) }
+    }
+    val target = if (track != null && !ui.reconnecting && cadence?.fps != 0.0) ui.profile.fps else 0
+    DisposableEffect(renderer, target) {
+        val callback = object : SurfaceHolder.Callback {
+            override fun surfaceCreated(holder: SurfaceHolder) {
+                if (android.os.Build.VERSION.SDK_INT >= 30 && holder.surface.isValid) {
+                    runCatching { holder.surface.setFrameRate(target.toFloat(), android.view.Surface.FRAME_RATE_COMPATIBILITY_DEFAULT) }
+                }
+            }
+            override fun surfaceChanged(holder: SurfaceHolder, format: Int, w: Int, h: Int) = Unit
+            override fun surfaceDestroyed(holder: SurfaceHolder) = Unit
+        }
+        renderer.holder.addCallback(callback)
+        callback.surfaceCreated(renderer.holder)
+        onDispose { renderer.holder.removeCallback(callback) }
     }
     DisposableEffect(renderer) { onDispose { renderer.release() } }
 
@@ -187,6 +217,7 @@ fun RemoteScreen(vm: ControllerViewModel, onExit: () -> Unit) {
         val st = ui.stats
         val loss = if (st.packets == 0L) "—" else "%.1f%%".format(st.lossPct)
         val mode = when (ui.profile) {
+            com.remotedroid.core.Profile.COMPACT -> "Компакт 60"
             com.remotedroid.core.Profile.SAVER -> "Экономия"
             com.remotedroid.core.Profile.BALANCED -> "Баланс"
             com.remotedroid.core.Profile.ULTRA -> "Плавность"
@@ -195,7 +226,14 @@ fun RemoteScreen(vm: ControllerViewModel, onExit: () -> Unit) {
             add(ui.access.label)
             add(if (ui.reconnecting) "Восстанавливаем связь…" else
                 listOfNotNull(if (ui.automatic) "Авто" else null, mode, st.codec.takeIf { it.isNotBlank() }, st.route.takeIf { it.isNotBlank() }).joinToString(" · "))
-            add("${st.rttMs.takeIf { it > 0 } ?: "—"} мс · ${st.fps} fps · ${"%.1f".format(st.kbps / 1000f)} Мбит/с")
+            add("RTT ${st.rttMs.takeIf { it > 0 } ?: "—"} мс · ${st.fps} fps · ${"%.1f".format(st.kbps / 1000f)} Мбит/с")
+            cadence?.let { sample ->
+                add(listOfNotNull("На входе рендера ${"%.1f".format(sample.fps)} fps",
+                    sample.p95Ms?.let { "Интервал p95 $it мс" }).joinToString(" · "))
+            }
+            st.encodeMs?.let { ms ->
+                add(listOfNotNull("Кодирование $ms мс", st.sendQueueMs?.let { "Отправка $it мс" }).joinToString(" · "))
+            }
             add(listOfNotNull("Потери $loss", st.jitterBufferMs?.let { "Буфер $it мс" },
                 st.decodeMs?.let { "Декод. $it мс" }, st.freezes?.takeIf { it > 0 }?.let { "Зависаний $it" }).joinToString(" · "))
         }

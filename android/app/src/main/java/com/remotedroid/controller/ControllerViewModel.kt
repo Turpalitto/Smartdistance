@@ -134,6 +134,7 @@ class ControllerViewModel(app: Application) : AndroidViewModel(app) {
     }
 
     private fun listener(token: Int) = object : RtcPeer.Listener {
+        private var timing: com.remotedroid.core.EncoderTiming? = null
         override fun onConnection(state: PeerConnection.PeerConnectionState) {
             viewModelScope.launch {
                 if (token != generation) return@launch
@@ -141,6 +142,7 @@ class ControllerViewModel(app: Application) : AndroidViewModel(app) {
                     PeerConnection.PeerConnectionState.DISCONNECTED,
                     PeerConnection.PeerConnectionState.FAILED -> {
                         if (dropJob?.isActive == true) return@launch
+                        timing = null
                         adaptation.reset()
                         ui.value.tools?.microphone(false)
                         ui.update { it.copy(reconnecting = true) }
@@ -168,10 +170,12 @@ class ControllerViewModel(app: Application) : AndroidViewModel(app) {
                 p.startStats { st ->
                     viewModelScope.launch {
                         if (peer === p) {
-                            ui.update { it.copy(stats = st) }
+                            val sample = st.copy(encodeMs = timing?.encodeMs, sendQueueMs = timing?.queueMs)
+                            timing = null
+                            ui.update { it.copy(stats = sample) }
                             val state = ui.value
                             if (state.automatic && !state.reconnecting) {
-                                val next = adaptation.sample(state.profile, st)
+                                val next = adaptation.sample(state.profile, sample)
                                 if (next != state.profile) setProfile(next)
                             }
                         }
@@ -197,6 +201,8 @@ class ControllerViewModel(app: Application) : AndroidViewModel(app) {
                         }
                         ui.update { it.copy(device = msg.device, remoteW = msg.w, remoteH = msg.h) }
                     }
+                    is com.remotedroid.core.EncoderTiming -> if (!ui.value.reconnecting &&
+                        msg.encodeMs in 0..5000 && (msg.queueMs ?: 0) in 0..5000) timing = msg
                     is DisplayInfo -> ui.update { it.copy(remoteW = msg.w, remoteH = msg.h) }
                     is ErrorMsg -> ui.update { it.copy(message = msg.text) }
                     else -> Unit

@@ -80,10 +80,15 @@ data class Pong(val ts: Long) : Msg
 fun Msg.encode(): String = ProtocolJson.encodeToString(Msg.serializer(), this)
 fun decodeMsg(s: String): Msg? = runCatching { ProtocolJson.decodeFromString(Msg.serializer(), s) }.getOrNull()
 
+// Timing only. No display contents, identifiers or transport addresses.
+@Serializable @SerialName("encoder")
+data class EncoderTiming(val encodeMs: Int, val queueMs: Int? = null) : Msg
+
 /** Профили качества. */
 enum class Profile(val kbps: Int, val fps: Int, val scale: Float) {
     ULTRA(12_000, 60, 1f),
     BALANCED(6_000, 60, 1.3333334f),
+    COMPACT(3_500, 60, 1.7777778f),
     SAVER(2_000, 30, 1.5f),
 }
 

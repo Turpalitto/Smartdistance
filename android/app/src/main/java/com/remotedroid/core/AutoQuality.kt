@@ -11,6 +11,8 @@ data class LinkStats(
     val jitterBufferMs: Int? = null,
     val freezes: Int? = null,
     val decodeMs: Int? = null,
+    val encodeMs: Int? = null,
+    val sendQueueMs: Int? = null,
 )
 
 /**
@@ -40,9 +42,10 @@ class AutoQuality {
         val froze = (stats.freezes ?: 0) > 0
         val congested = stats.rttMs >= 220 || stats.lossPct >= 4f || queue >= 180
         // The 60 fps frame budget is 16.67 ms. Only react to sustained overload.
-        val decode = stats.decodeMs ?: 0
-        val pressure = decode >= 17 || congested || stats.rttMs >= 140 || stats.lossPct >= 2f || queue >= 100 || froze
-        val stable = decode < 13 && stats.rttMs in 1..90 && stats.lossPct < 1f && queue < 60 && !froze
+        val codecMs = maxOf(stats.decodeMs ?: 0, stats.encodeMs ?: 0)
+        val sendQueue = stats.sendQueueMs ?: 0
+        val pressure = codecMs >= 17 || sendQueue >= 50 || congested || stats.rttMs >= 140 || stats.lossPct >= 2f || queue >= 100 || froze
+        val stable = codecMs < 13 && sendQueue < 25 && stats.rttMs in 1..90 && stats.lossPct < 1f && queue < 60 && !froze
 
         bad = if (congested) bad + 1 else 0
         stressed = if (pressure) stressed + 1 else 0
@@ -50,7 +53,12 @@ class AutoQuality {
         val next = when {
             bad >= 2 -> Profile.SAVER
             warning && profile == Profile.ULTRA -> Profile.BALANCED
-            stressed >= 3 -> if (profile == Profile.ULTRA) Profile.BALANCED else Profile.SAVER
+            stressed >= 3 -> when (profile) {
+                Profile.ULTRA -> Profile.BALANCED
+                Profile.BALANCED -> Profile.COMPACT
+                else -> Profile.SAVER
+            }
+            good >= recovery && profile == Profile.COMPACT -> Profile.BALANCED
             good >= recovery && profile == Profile.SAVER -> Profile.BALANCED
             good >= recovery && profile == Profile.BALANCED -> Profile.ULTRA
             else -> profile

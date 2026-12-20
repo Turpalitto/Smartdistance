@@ -3,6 +3,7 @@
 set -euo pipefail
 cd "$(dirname "$0")/.."
 node --test tests/*.test.mjs infra/*.test.mjs android/signaling-server/*.test.js
+python3 -m unittest discover -s tests -p test_android_present.py
 npx --no-install tsc --noEmit
 npm run build
 check_dir=$(mktemp -d)
