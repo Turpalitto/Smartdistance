@@ -1,10 +1,10 @@
-FROM node:22-alpine AS issuer
+FROM node:25-alpine AS issuer
 WORKDIR /app
 COPY issuer.mjs config.mjs ./
 USER node
 CMD ["node", "issuer.mjs"]
 
-FROM node:22-alpine AS peer
+FROM node:25-alpine AS peer
 WORKDIR /app
 COPY package.json package-lock.json ./
 RUN npm ci --omit=dev --ignore-scripts
