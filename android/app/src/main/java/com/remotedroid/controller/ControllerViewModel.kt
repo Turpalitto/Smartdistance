@@ -158,7 +158,7 @@ class ControllerViewModel(app: Application) : AndroidViewModel(app) {
                             ui.update { it.copy(stats = st) }
                             val state = ui.value
                             if (state.automatic && !state.reconnecting) {
-                                val next = adaptation.sample(state.profile, st.rttMs, st.lossPct, st.packets)
+                                val next = adaptation.sample(state.profile, st)
                                 if (next != state.profile) setProfile(next)
                             }
                         }

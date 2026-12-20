@@ -1,0 +1,31 @@
+{$DOMAIN} {
+	header {
+		X-Content-Type-Options nosniff
+		Referrer-Policy no-referrer
+		X-Frame-Options DENY
+		Permissions-Policy "camera=(), microphone=(self), display-capture=(self)"
+		-Server
+	}
+
+	handle /signal {
+		reverse_proxy signal:8080
+	}
+
+	handle /peer/* {
+		reverse_proxy peer:9000
+	}
+
+	@credentials path /api/ice /healthz
+	handle @credentials {
+		request_body {
+			max_size 1KB
+		}
+		reverse_proxy issuer:9090
+	}
+
+	handle {
+		root * /srv
+		encode zstd gzip
+		file_server
+	}
+}

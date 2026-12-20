@@ -4,15 +4,16 @@ import { once } from "node:events";
 import WebSocket from "ws";
 import { createServer } from "./server.js";
 
-async function setup(t, timeout) {
-  const server = createServer({port:0, timeout});
+async function setup(t, timeout, trustCaddy = false) {
+  const server = createServer({port:0, timeout, trustCaddy});
   await once(server,"listening");
   t.after(() => {
     for (const socket of server.clients) socket.terminate();
     server.close();
   });
-  return Promise.all([0,1,2].map(async () => {
-    const ws = new WebSocket("ws://127.0.0.1:" + server.address().port);
+  return Promise.all([0,1,2].map(async (i) => {
+    const ws = new WebSocket("ws://127.0.0.1:" + server.address().port,
+      {headers: {"X-Forwarded-For": "192.0.2." + (i + 1)}});
     await once(ws,"open");
     const queue = [], reads = [];
     ws.on("message", raw => {
@@ -56,3 +57,15 @@ test("expired requests release both devices", {timeout:3000}, async t => {
   b.send("rejected",a.id);
   assert.equal((await a.read()).type,"rejected");
 });
+
+for (const trust of [false, true]) {
+  test("forwarded IP requires explicit proxy trust " + trust, {timeout:3000}, async t => {
+    const [a,b] = await setup(t, 45000, trust);
+    for (let i=0; i<13; i++) {
+      a.send("connect",a.id);
+      assert.equal((await a.read()).reason, i < 12 ? "not_found" : "rate_limited");
+    }
+    b.send("connect",b.id);
+    assert.equal((await b.read()).reason, trust ? "not_found" : "rate_limited");
+  });
+}

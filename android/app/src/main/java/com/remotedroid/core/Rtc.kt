@@ -1,7 +1,6 @@
 package com.remotedroid.core
 
 import android.content.Context
-import com.remotedroid.BuildConfig
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -21,6 +20,7 @@ import org.webrtc.MediaStream
 import org.webrtc.MediaStreamTrack
 import org.webrtc.PeerConnection
 import org.webrtc.PeerConnectionFactory
+import org.webrtc.RTCStatsReport
 import org.webrtc.RtpParameters
 import org.webrtc.RtpReceiver
 import org.webrtc.RtpTransceiver
@@ -28,6 +28,7 @@ import org.webrtc.SdpObserver
 import org.webrtc.SessionDescription
 import org.webrtc.VideoTrack
 import java.nio.ByteBuffer
+import kotlin.math.roundToInt
 import kotlin.coroutines.resume
 import kotlin.coroutines.resumeWithException
 import kotlin.coroutines.suspendCoroutine
@@ -55,21 +56,80 @@ object Rtc {
             .createPeerConnectionFactory()
     }
 
-    fun iceServers(): List<PeerConnection.IceServer> = listOf(
-        PeerConnection.IceServer.builder(BuildConfig.STUN_URL).createIceServer(),
-        // TURN (coturn) для симметричных NAT — добавьте свои учётные данные:
-        // PeerConnection.IceServer.builder("turn:turn.example.com:3478").setUsername("u").setPassword("p").createIceServer(),
-    )
+    fun iceServers() = RelayAccess.servers()
 }
 
-data class LinkStats(
-    val rttMs: Int = 0,
-    val fps: Int = 0,
-    val kbps: Int = 0,
-    val lossPct: Float = 0f,
-    val route: String = "",
-    val packets: Long = 0,
-)
+/** Per-call sampler for the single screen track. Never retain addresses or a full report. */
+internal class VideoMeter(private val sending: Boolean) {
+    private data class Counters(
+        val key: String, val timestampUs: Double, val bytes: Long, val packets: Long,
+        val lost: Long?, val bufferDelay: Double?, val emitted: Long?, val freezes: Long?,
+    )
+    private var prior: Counters? = null
+
+    fun read(report: RTCStatsReport): LinkStats {
+        val records = report.statsMap
+        val direction = if (sending) "outbound-rtp" else "inbound-rtp"
+        val stream = records.values.firstOrNull {
+            it.type == direction && (it.members["kind"] ?: it.members["mediaType"]) == "video"
+        }
+        val data = stream?.members.orEmpty()
+        val transport = (data["transportId"] as? String)?.let(records::get)
+            ?: records.values.singleOrNull { it.type == "transport" }
+        val selected = transport?.members?.get("selectedCandidatePairId")
+        val pair = if (selected is String) records[selected] else records.values.singleOrNull {
+            it.type == "candidate-pair" && it.members["nominated"] == true && it.members["state"] == "succeeded"
+        }
+        val link = pair?.members.orEmpty()
+        val local = (link["localCandidateId"] as? String)?.let(records::get)?.members?.get("candidateType")
+        val remote = (link["remoteCandidateId"] as? String)?.let(records::get)?.members?.get("candidateType")
+        val route = when {
+            local == "relay" || remote == "relay" -> "TURN"
+            local == "host" && remote == "host" -> "LAN/P2P"
+            local != null || remote != null -> "P2P"
+            else -> ""
+        }
+        val rtt = (link["currentRoundTripTime"] as? Number)?.toDouble()
+        val base = LinkStats(
+            rttMs = if (rtt != null && rtt.isFinite() && rtt >= 0) (rtt * 1000).roundToInt().coerceAtLeast(1) else 0,
+            fps = (data["framesPerSecond"] as? Number)?.toInt() ?: 0,
+            route = route,
+        )
+        fun count(field: String) = (data[field] as? Number)?.toLong()
+        val bytes = count(if (sending) "bytesSent" else "bytesReceived")
+        val packets = count(if (sending) "packetsSent" else "packetsReceived")
+        if (stream == null || bytes == null || packets == null) {
+            prior = null
+            return base
+        }
+        val now = Counters(
+            "${stream.id}/${data["ssrc"]}/${pair?.id}", stream.timestampUs, bytes, packets, count("packetsLost"),
+            (data["jitterBufferDelay"] as? Number)?.toDouble(), count("jitterBufferEmittedCount"), count("freezeCount"),
+        )
+        val old = prior
+        prior = now
+        if (old == null || old.key != now.key || bytes < old.bytes || packets < old.packets) return base
+        val elapsedUs = now.timestampUs - old.timestampUs
+        if (elapsedUs !in 1.0..5_000_000.0) return base
+
+        // Cumulative packetsLost can decrease when delayed packets arrive (RFC 3550).
+        val lost = if (!sending && now.lost != null && old.lost != null) (now.lost - old.lost).coerceAtLeast(0) else null
+        val total = if (sending || lost != null) packets - old.packets + (lost ?: 0L) else 0L
+        val emitted = if (now.emitted != null && old.emitted != null) now.emitted - old.emitted else 0L
+        val delay = if (emitted > 0 && now.bufferDelay != null && old.bufferDelay != null)
+            (now.bufferDelay - old.bufferDelay) * 1000 / emitted else null
+        val freezes = if (now.freezes != null && old.freezes != null && now.freezes >= old.freezes)
+            (now.freezes - old.freezes).toInt() else null
+
+        return base.copy(
+            kbps = ((bytes - old.bytes) * 8000.0 / elapsedUs).roundToInt(),
+            lossPct = if (total > 0 && lost != null) lost * 100f / total else 0f,
+            packets = total,
+            jitterBufferMs = delay?.takeIf { it.isFinite() && it >= 0 }?.roundToInt(),
+            freezes = freezes,
+        )
+    }
+}
 
 /**
  * Один WebRTC-линк. Controller создаёт offer и принимает видео,
@@ -99,10 +159,6 @@ class RtcPeer(
     private var input: DataChannel? = null
     private var pointer: DataChannel? = null
     private var statsJob: Job? = null
-    private var lastBytes = 0L
-    private var lastTime = 0L
-    private var lastReceived = 0L
-    private var lastLost = 0L
 
     private val pc: PeerConnection
 
@@ -152,7 +208,12 @@ class RtcPeer(
     fun applyQuality(q: Quality) {
         val sender = pc.senders.firstOrNull { it.track()?.kind() == "video" } ?: return
         val p = sender.parameters
-        p.degradationPreference = RtpParameters.DegradationPreference.MAINTAIN_FRAMERATE
+        // Preserve fine text in the default profile, prioritize motion only at 60 fps.
+        p.degradationPreference = when {
+            q.fps >= 60 -> RtpParameters.DegradationPreference.MAINTAIN_FRAMERATE
+            q.scale > 1f -> RtpParameters.DegradationPreference.BALANCED
+            else -> RtpParameters.DegradationPreference.MAINTAIN_RESOLUTION
+        }
         p.encodings.forEach {
             it.maxBitrateBps = q.kbps * 1000
             it.maxFramerate = q.fps
@@ -164,40 +225,11 @@ class RtcPeer(
     fun startStats(onStats: (LinkStats) -> Unit) {
         statsJob?.cancel()
         statsJob = scope.launch {
+            val meter = VideoMeter(sending = isHost)
             while (isActive) {
                 delay(1000)
                 pc.getStats { report ->
-                    val cands = HashMap<String, String>()
-                    var rtt = 0; var fps = 0; var bytes = 0L; var lost = 0L; var pkts = 0L; var localId = ""
-                    for (s in report.statsMap.values) {
-                        val m = s.members
-                        when (s.type) {
-                            "local-candidate" -> cands[s.id] = m["candidateType"] as? String ?: ""
-                            "candidate-pair" -> if (m["nominated"] == true && m["state"] == "succeeded") {
-                                rtt = (((m["currentRoundTripTime"] as? Number)?.toDouble() ?: 0.0) * 1000).toInt()
-                                localId = m["localCandidateId"] as? String ?: ""
-                            }
-                            "inbound-rtp", "outbound-rtp" -> if (m["kind"] == "video") {
-                                fps = (m["framesPerSecond"] as? Number)?.toInt() ?: 0
-                                bytes = ((m["bytesReceived"] ?: m["bytesSent"]) as? Number)?.toLong() ?: 0
-                                lost = (m["packetsLost"] as? Number)?.toLong() ?: 0
-                                pkts = (m["packetsReceived"] as? Number)?.toLong() ?: 0
-                            }
-                        }
-                    }
-                    val now = android.os.SystemClock.elapsedRealtime()
-                    val elapsed = now - lastTime
-                    val kbps = if (lastTime == 0L || elapsed <= 0) 0 else
-                        ((bytes - lastBytes).coerceAtLeast(0) * 8 / elapsed).toInt()
-                    val received = if (lastTime == 0L) 0L else (pkts - lastReceived).coerceAtLeast(0)
-                    val dropped = if (lastTime == 0L) 0L else (lost - lastLost).coerceAtLeast(0)
-                    lastTime = now
-                    lastBytes = bytes
-                    lastReceived = pkts
-                    lastLost = lost
-                    val route = when (cands[localId]) { "host" -> "LAN/P2P"; "srflx", "prflx" -> "P2P"; "relay" -> "TURN"; else -> "" }
-                    val loss = if (received + dropped > 0) dropped * 100f / (received + dropped) else 0f
-                    onStats(LinkStats(rtt, fps, kbps, loss, route, received + dropped))
+                    if (isActive) onStats(meter.read(report))
                 }
             }
         }

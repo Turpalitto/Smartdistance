@@ -16,14 +16,14 @@ android {
         applicationId = "com.remotedroid"
         minSdk = 26 // continueStroke() для живых жестов требует API 26
         targetSdk = 34
-        versionCode = 1
-        versionName = "1.0.0"
+        versionCode = 2
+        versionName = "1.1.0"
         // Configure a trusted WSS endpoint at build time.
         buildConfigField("String", "SIGNALING_URL", "\"$signalUrl\"")
-        buildConfigField("String", "STUN_URL", "\"stun:stun.l.google.com:19302\"")
     }
 
     buildTypes {
+        debug { applicationIdSuffix = ".preview" }
         release {
             isMinifyEnabled = true
             proguardFiles(getDefaultProguardFile("proguard-android-optimize.txt"))

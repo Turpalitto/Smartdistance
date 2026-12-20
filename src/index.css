@@ -953,3 +953,22 @@ textarea::placeholder {
 .studio-tools button { display: flex; align-items: center; gap: 6px; min-height: 44px; font-size: 14px; color: #234994; font-weight: 700; }
 .studio-tools svg { width: 18px; }
 @media (max-width: 390px) { .brand { font-size: 18px; gap: 6px; } }
+.session-head {
+  position: sticky;
+  top: 0;
+  z-index: 4;
+  display: flex;
+  gap: 8px;
+  flex-wrap: wrap;
+  justify-content: space-between;
+  align-items: center;
+  background: #fff;
+  padding: 8px 0;
+}
+.exit-now { min-height: 44px; background: #fff0f1; color: #b7233c; padding: 8px 14px; border-radius: 12px; font-size: 14px; font-weight: 750; }
+.exit-now:hover { background: #ffe2e6; color: #93122a; }
+@media (max-width: 520px) {
+  .session.panel { margin: 14px auto; width: 96%; padding: 14px; }
+  .session-head h2 { font-size: 16px; }
+  .session-head .exit-now { padding: 8px; font-size: 13px; }
+}

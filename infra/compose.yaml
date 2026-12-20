@@ -1,0 +1,68 @@
+name: smartdistance
+services:
+  gateway:
+    image: caddy:2-alpine
+    restart: unless-stopped
+    environment:
+      DOMAIN: ${DOMAIN:?Set DOMAIN in .env}
+    ports:
+      - "80:80"
+      - "443:443"
+    volumes:
+      - ./Caddyfile:/etc/caddy/Caddyfile:ro
+      - ../dist:/srv:ro
+      - caddy-data:/data
+      - caddy-config:/config
+    depends_on: [peer, signal, issuer]
+    networks: [edge, private]
+
+  signal:
+    build: ../android/signaling-server
+    restart: unless-stopped
+    environment:
+      TRUST_CADDY: "1"
+    networks: [private]
+    read_only: true
+    cap_drop: [ALL]
+
+  peer:
+    build:
+      context: .
+      target: peer
+    environment:
+      DOMAIN: ${DOMAIN:?Set DOMAIN in .env}
+    restart: unless-stopped
+    networks: [private]
+    read_only: true
+    cap_drop: [ALL]
+
+  issuer:
+    build:
+      context: .
+      target: issuer
+    restart: unless-stopped
+    environment:
+      DOMAIN: ${DOMAIN:?Set DOMAIN in .env}
+      PUBLIC_IP: ${PUBLIC_IP:?Set PUBLIC_IP in .env}
+    volumes:
+      - ./.secrets/turnserver.conf:/run/turnserver.conf:ro
+    networks: [private]
+    read_only: true
+    cap_drop: [ALL]
+
+  turn:
+    image: coturn/coturn:4.19.2
+    network_mode: host
+    restart: unless-stopped
+    volumes:
+      - ./.secrets/turnserver.conf:/run/turnserver.conf:ro
+    command: ["-c", "/run/turnserver.conf"]
+    cap_drop: [ALL]
+
+networks:
+  edge: {}
+  private:
+    internal: true
+volumes:
+  caddy-data: {}
+  caddy-config: {}

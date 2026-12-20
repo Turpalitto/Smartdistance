@@ -1,24 +1,73 @@
 package com.remotedroid.core
 
-/** Receiver-side adaptation. A missing measurement is never evidence of spare bandwidth. */
+data class LinkStats(
+    val rttMs: Int = 0,
+    val fps: Int = 0,
+    val kbps: Int = 0,
+    val lossPct: Float = 0f,
+    val route: String = "",
+    val packets: Long = 0,
+    val jitterBufferMs: Int? = null,
+    val freezes: Int? = null,
+)
+
+/**
+ * The WebRTC congestion controller still chooses the encoder's actual bitrate.
+ * This slower loop adjusts the profile ceiling. Counts assume one report per second.
+ */
 class AutoQuality {
     private var bad = 0
+    private var stressed = 0
     private var good = 0
+    private var recovery = 10
+    private var probeLeft = 0
 
-    fun sample(profile: Profile, rttMs: Int, lossPct: Float, packets: Long): Profile {
-        val congested = rttMs >= 220 || (packets >= 20 && lossPct >= 4f)
-        val stable = rttMs in 1..90 && packets >= 20 && lossPct < 1f
+    fun sample(profile: Profile, rttMs: Int, lossPct: Float, packets: Long): Profile =
+        sample(profile, LinkStats(rttMs = rttMs, lossPct = lossPct, packets = packets))
+
+    fun sample(profile: Profile, stats: LinkStats): Profile {
+        // Sparse updates on static screens are normal. Missing data breaks a streak.
+        if (stats.packets < 20 || stats.lossPct !in 0f..100f) {
+            clearStreaks()
+            return profile
+        }
+        val queue = stats.jitterBufferMs ?: 0
+        val froze = (stats.freezes ?: 0) > 0
+        val congested = stats.rttMs >= 220 || stats.lossPct >= 4f || queue >= 180
+        val pressure = congested || stats.rttMs >= 140 || stats.lossPct >= 2f || queue >= 100 || froze
+        val stable = stats.rttMs in 1..90 && stats.lossPct < 1f && queue < 60 && !froze
+
         bad = if (congested) bad + 1 else 0
+        stressed = if (pressure) stressed + 1 else 0
         good = if (stable) good + 1 else 0
         val next = when {
             bad >= 2 -> Profile.SAVER
-            good >= 10 && profile == Profile.SAVER -> Profile.BALANCED
-            good >= 10 && profile == Profile.BALANCED -> Profile.ULTRA
-            else -> return profile
+            stressed >= 3 -> if (profile == Profile.ULTRA) Profile.BALANCED else Profile.SAVER
+            good >= recovery && profile == Profile.SAVER -> Profile.BALANCED
+            good >= recovery && profile == Profile.BALANCED -> Profile.ULTRA
+            else -> profile
         }
-        reset()
+
+        // Failed upward probes back off for 20, then 40 stable samples.
+        if (next != profile) {
+            if (next.ordinal > profile.ordinal) {
+                if (probeLeft > 0) recovery = minOf(40, recovery * 2)
+                probeLeft = 0
+            } else {
+                probeLeft = 8
+            }
+            clearStreaks()
+        } else if (probeLeft > 0 && --probeLeft == 0) {
+            recovery = 10
+        }
         return next
     }
 
-    fun reset() { bad = 0; good = 0 }
+    private fun clearStreaks() { bad = 0; stressed = 0; good = 0 }
+
+    fun reset() {
+        clearStreaks()
+        recovery = 10
+        probeLeft = 0
+    }
 }

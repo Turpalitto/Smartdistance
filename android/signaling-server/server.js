@@ -1,13 +1,14 @@
 // WebSocket signaling only. Terminate TLS at a trusted reverse proxy.
 // Never log frames, which include temporary pairing codes.
 import { WebSocketServer, WebSocket } from "ws";
+import { isIP } from "node:net";
 import { randomInt } from "node:crypto";
 import { pathToFileURL } from "node:url";
 
 const idPattern = /^[1-9][0-9]{8}$/;
 const messages = new Set(["offer", "answer", "ice", "bye", "error", "accepted", "rejected"]);
 
-export function createServer({port = 8080, timeout = 45000} = {}) {
+export function createServer({port = 8080, timeout = 45000, trustCaddy = false} = {}) {
   const wss = new WebSocketServer({port, maxPayload: 65536});
   const clients = new Map(), attempts = new Map();
   function send(ws, data) {
@@ -31,7 +32,8 @@ export function createServer({port = 8080, timeout = 45000} = {}) {
     return ++bucket.count <= 12;
   }
   wss.on("connection", (ws, req) => {
-    const ip = req.socket.remoteAddress;
+    const forwarded = req.headers["x-forwarded-for"];
+    const ip = trustCaddy && isIP(forwarded || "") ? forwarded : req.socket.remoteAddress;
     do { ws.id = String(randomInt(100000000, 1000000000)); } while (clients.has(ws.id));
     clients.set(ws.id, ws);
     ws.alive = true;
@@ -89,5 +91,5 @@ export function createServer({port = 8080, timeout = 45000} = {}) {
 }
 if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
   const port = Number(process.env.PORT || 8080);
-  createServer({port}).on("listening", () => console.log("Smartdistance signaling", port));
+  createServer({port, trustCaddy: process.env.TRUST_CADDY === "1"}).on("listening", () => console.log("Smartdistance signaling", port));
 }

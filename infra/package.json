@@ -1,0 +1,7 @@
+{
+  "name": "smartdistance-infra",
+  "private": true,
+  "type": "module",
+  "scripts": { "test": "node --test" },
+  "dependencies": { "peer": "1.0.2" }
+}

@@ -1,3 +1,4 @@
+import { defaultIce, exchangeTicket, peerOptions, selfHosted, sessionLink } from "./SessionLink";
 import { useEffect, useRef, useState } from "react";
 import Peer, { type DataConnection, type MediaConnection } from "peerjs";
 const prefix = "relay-web-v1-";
@@ -20,6 +21,8 @@ export function useRelay(notify: (s: string) => void) {
     [received, setReceived] = useState(""),
     [stream, setStream] = useState<MediaStream>();
   const [source, setSource] = useState<MediaStream>();
+  const [channel, setChannel] = useState<ReturnType<typeof sessionLink>>();
+  const [relayExpiry, setRelayExpiry] = useState(0);
   const picking = useRef(false);
   const [history, setHistory] = useState<{ id: string; date: string }[]>(() =>
     readHistory(),
@@ -33,6 +36,7 @@ export function useRelay(notify: (s: string) => void) {
   function end(message = "") {
     const c = conn.current;
     conn.current = null;
+    setChannel(undefined);
     accepted.current = false;
     c?.close();
     const call = media.current;
@@ -52,6 +56,8 @@ export function useRelay(notify: (s: string) => void) {
       return;
     }
     conn.current = c;
+    const link = sessionLink(c, () => conn.current === c && accepted.current);
+    setChannel(link);
     outgoing.current = out;
     setOther(c.peer.slice(prefix.length));
     if (out) setPhase("wait");
@@ -77,15 +83,14 @@ export function useRelay(notify: (s: string) => void) {
         d.startsWith("text:")
       )
         setReceived(d.slice(5, 4005));
+      else if (typeof d === "string") link.receive(d);
     });
   }
   useEffect(() => {
     // React development remounts must not register the same peer twice.
     let dispose: (() => void) | undefined;
     const start = window.setTimeout(() => {
-      const p = new Peer(prefix + id, import.meta.env.VITE_LOCAL_PEER === "1" && import.meta.env.DEV
-        ? { host: "127.0.0.1", port: 9000, secure: false, config: { iceServers: [{ urls: "stun:127.0.0.1:3478" }] } }
-        : {});
+      const p = new Peer(prefix + id, peerOptions());
       peer.current = p;
       p.on("open", () => setOnline(true));
       p.on("disconnected", () => setOnline(false));
@@ -96,6 +101,10 @@ export function useRelay(notify: (s: string) => void) {
         if (e.type === "network") setOnline(false);
       });
       p.on("call", (m) => {
+        if (m.metadata?.kind === "voice-v1") {
+          if (!accepted.current || conn.current?.peer !== m.peer) m.close();
+          return;
+        }
         if (
           !accepted.current ||
           !outgoing.current ||
@@ -147,6 +156,25 @@ export function useRelay(notify: (s: string) => void) {
   useEffect(() => {
     try { localStorage.relayHistory = JSON.stringify(history); } catch { /* private browsing */ }
   }, [history]);
+  useEffect(() => {
+    if (!relayExpiry) return;
+    const timer = window.setTimeout(() => {
+      const p = peer.current;
+      if (p) p.options.config = { iceServers: defaultIce() };
+      setRelayExpiry(0);
+    }, Math.max(0, relayExpiry * 1000 - Date.now()));
+    return () => clearTimeout(timer);
+  }, [relayExpiry]);
+
+  async function enableRelay(ticket: string) {
+    const p = peer.current;
+    if (!p || conn.current) throw Error();
+    const result = await exchangeTicket(ticket);
+    if (peer.current !== p || conn.current) throw Error();
+    p.options.config = { iceServers: result.iceServers };
+    setRelayExpiry(result.expiresAt);
+  }
+
   function connect(target: string) {
     if (target.length !== 9) return notify("Введите 9 цифр ID");
     if (target === id) return notify("Введите ID другого устройства");
@@ -208,6 +236,8 @@ export function useRelay(notify: (s: string) => void) {
   }
   return {
     source, stopShare, broadcast,
+    channel, voiceConnection: conn.current, voicePeer: peer.current,
+    selfHosted, relayExpiry, enableRelay,
     id,
     online,
     phase,

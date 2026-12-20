@@ -92,6 +92,7 @@ fun HomeScreen(ctl: CtlUi, host: HostUi, a11y: Boolean, actions: HomeActions) {
         Column(Modifier.padding(pad).fillMaxSize()) {
             Text("Smartdistance", fontSize = 28.sp, fontWeight = FontWeight.Bold, modifier = Modifier.padding(20.dp, 20.dp, 20.dp, 4.dp))
             Text("Помощь с разрешения владельца", color = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.padding(horizontal = 20.dp))
+            if (BuildConfig.SIGNALING_URL.isNotEmpty() && !host.running && ctl.phase in listOf(Phase.IDLE, Phase.ERROR)) RelayDialog()
             Spacer(Modifier.height(12.dp))
             TabRow(selectedTabIndex = tab) {
                 Tab(tab == 0, { tab = 0 }, enabled = !host.running, text = { Text("Помочь") })

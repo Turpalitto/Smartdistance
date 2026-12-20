@@ -1,0 +1,228 @@
+/** A single consensual transfer over the existing ordered, reliable data channel. */
+export type FileChannel = {
+  send: (frame: string) => void;
+  subscribe: (listener: (frame: string) => void) => () => void;
+  buffered: () => number;
+};
+
+export const MAX_BYTES = 32 * 1024 * 1024;
+// With base64 and the JSON envelope a chunk remains below 13 KB.
+const CHUNK = 9 * 1024;
+const WINDOW_BYTES = CHUNK * 12;
+const HIGH_WATER = 128 * 1024;
+const TIMEOUT = 60_000;
+
+type Phase = "offer" | "waiting" | "preparing" | "sending" | "receiving" | "checking" | "ready";
+type Info = { id: string; name: string; size: number };
+type Job = Info & {
+  phase: Phase;
+  file?: File;
+  data?: Uint8Array<ArrayBuffer>;
+  cursor: number;
+  acknowledged: number;
+  hash?: string;
+  url?: string;
+};
+
+export type FileView = {
+  phase: Phase | "idle";
+  id?: string;
+  name?: string;
+  size?: number;
+  progress?: number;
+  url?: string;
+  notice?: string;
+};
+
+function safeName(value: string) {
+  return value.normalize("NFC").replace(/[\p{Cc}\p{Cf}<>:"/\\|?*]/gu, "_")
+    .replace(/^[. ]+|[. ]+$/g, "") || "file.bin";
+}
+
+async function digest(bytes: Uint8Array<ArrayBuffer>) {
+  const sha = await crypto.subtle.digest("SHA-256", bytes);
+  return Array.from(new Uint8Array(sha), n => n.toString(16).padStart(2, "0")).join("");
+}
+
+export function createTransfer(channel: FileChannel, update: (view: FileView) => void) {
+  let job: Job | undefined;
+  let timeout: ReturnType<typeof setTimeout> | undefined;
+  let retry: ReturnType<typeof setTimeout> | undefined;
+  let closed = false;
+
+  function report(j: Job) {
+    const { phase, name, size, url } = j;
+    const complete = phase === "sending" ? j.acknowledged : j.cursor;
+    update({id: j.id, phase, name, size, url, progress: size ? complete / size : 0});
+  }
+
+  function send(id: string, type: string, extra: Record<string, unknown> = {}) {
+    channel.send("file:" + JSON.stringify({id, type, ...extra}));
+  }
+
+  function reset(notice?: string, notify = false) {
+    const old = job;
+    job = undefined;
+    clearTimeout(timeout);
+    clearTimeout(retry);
+    if (old?.url) URL.revokeObjectURL(old.url);
+    if (!closed) update({phase: "idle", notice});
+    if (notify && old && old.phase !== "ready") {
+      try { send(old.id, "cancel"); } catch { /* disconnected */ }
+    }
+  }
+
+  function touch() {
+    clearTimeout(timeout);
+    timeout = setTimeout(() => reset("Истекло время ожидания", true), TIMEOUT);
+  }
+
+  function offer(file: File) {
+    if (closed || job) return;
+    if (!crypto.subtle) return reset("Для проверки файла нужен HTTPS");
+    if (file.size > MAX_BYTES) return reset("Файл больше 32 МиБ");
+    const name = safeName(file.name);
+    if (name.length > 255) return reset("Сократите имя файла до 255 символов");
+    const id = crypto.randomUUID();
+    job = {id, name, size: file.size, file, phase: "waiting", cursor: 0, acknowledged: 0};
+    report(job);
+    touch();
+    try { send(id, "offer", {name, size: file.size}); }
+    catch { reset("Не удалось предложить файл"); }
+  }
+
+  function accept(id: string | undefined) {
+    const j = job;
+    if (!j || j.id !== id || j.phase !== "offer") return;
+    try {
+      j.data = new Uint8Array(j.size);
+      j.phase = "receiving";
+      report(j);
+      touch();
+      send(j.id, "accept");
+    } catch { reset("Не удалось начать приём", true); }
+  }
+
+  // Cap both the local queue and unacknowledged data. ACKs resume the pump.
+  function pump(j: Job) {
+    clearTimeout(retry);
+    if (job !== j || j.phase !== "sending" || !j.data) return;
+    try {
+      while (j.cursor < j.size) {
+        if (j.cursor - j.acknowledged >= WINDOW_BYTES) return;
+        if (channel.buffered() >= HIGH_WATER) {
+          retry = setTimeout(() => pump(j), 40);
+          return;
+        }
+        const offset = j.cursor;
+        const part = j.data.subarray(offset, offset + CHUNK);
+        j.cursor += part.length;
+        send(j.id, "part", {offset, bytes: btoa(String.fromCharCode(...part))});
+        if (job !== j || j.phase !== "sending") return;
+      }
+      j.phase = "checking";
+      j.data = undefined;
+      report(j);
+      send(j.id, "finish", {hash: j.hash});
+    } catch { reset("Передача прервана", true); }
+  }
+
+  async function prepare(j: Job) {
+    j.phase = "preparing";
+    report(j);
+    touch();
+    try {
+      // Read once, and hash exactly the bytes that will be sent.
+      const bytes = new Uint8Array(await j.file!.arrayBuffer());
+      if (job !== j) return;
+      j.file = undefined;
+      if (bytes.length !== j.size) throw new Error();
+      const hash = await digest(bytes);
+      if (job !== j) return;
+      j.hash = hash;
+      j.data = bytes;
+      j.phase = "sending";
+      report(j);
+      pump(j);
+    } catch { if (job === j) reset("Не удалось прочитать файл", true); }
+  }
+
+  async function verify(j: Job, expected: string) {
+    j.phase = "checking";
+    report(j);
+    try {
+      const hash = await digest(j.data!);
+      if (job !== j) return;
+      if (hash !== expected) return reset("Контрольная сумма не совпала. Файл удалён", true);
+      j.url = URL.createObjectURL(new Blob([j.data!], {type: "application/octet-stream"}));
+      j.data = undefined;
+      clearTimeout(timeout);
+      j.phase = "ready";
+      report(j);
+      send(j.id, "done", {hash});
+    } catch { if (job === j) reset("Не удалось проверить файл", true); }
+  }
+
+  function receive(frame: string) {
+    if (closed || frame.length > 14_000 || !frame.startsWith("file:")) return;
+    let m: Record<string, unknown>;
+    try { m = JSON.parse(frame.slice(5)); } catch { return; }
+    if (!m || typeof m.id !== "string" || !/^[0-9a-f-]{36}$/.test(m.id)) return;
+    const j = job;
+    if (m.type === "offer") {
+      if (m.id === j?.id) return;
+      if (j || !crypto.subtle || typeof m.name !== "string" || m.name.length > 255 ||
+          typeof m.size !== "number" || !Number.isSafeInteger(m.size) || m.size < 0 || m.size > MAX_BYTES) {
+        try { send(m.id, "cancel"); } catch { /* disconnected */ }
+        return;
+      }
+      job = {id: m.id, phase: "offer", name: safeName(m.name), size: m.size, cursor: 0, acknowledged: 0};
+      report(job);
+      touch();
+      return;
+    }
+    if (!j || j.id !== m.id || j.phase === "ready") return;
+    if (m.type === "cancel") return reset("Собеседник отклонил или отменил передачу");
+    if (m.type === "accept" && j.phase === "waiting") return void prepare(j);
+    if (m.type === "done" && j.phase === "checking" && j.hash && m.hash === j.hash)
+      return reset("Собеседник получил файл. SHA-256 совпал");
+    if (m.type === "ack" && j.phase === "sending" && typeof m.offset === "number" &&
+        Number.isSafeInteger(m.offset) && m.offset % CHUNK === 0 &&
+        m.offset > j.acknowledged && m.offset <= j.cursor) {
+      j.acknowledged = m.offset;
+      report(j);
+      touch();
+      queueMicrotask(() => pump(j));
+      return;
+    }
+    if (j.phase !== "receiving" || !j.data) return;
+    if (m.type === "finish") {
+      if (j.cursor !== j.size || typeof m.hash !== "string" || !/^[a-f0-9]{64}$/.test(m.hash))
+        return reset("Файл получен не полностью", true);
+      return void verify(j, m.hash);
+    }
+    if (m.type !== "part") return;
+    try {
+      const length = Math.min(CHUNK, j.size - j.cursor);
+      if (!length || m.offset !== j.cursor || typeof m.bytes !== "string" ||
+          m.bytes.length !== 4 * Math.ceil(length / 3)) throw new Error();
+      const bytes = atob(m.bytes);
+      if (bytes.length !== length) throw new Error();
+      for (let i = 0; i < length; i++) j.data[j.cursor++] = bytes.charCodeAt(i);
+      if (j.cursor % (4 * CHUNK) === 0 || j.cursor === j.size) {
+        report(j);
+        touch();
+        send(j.id, "ack", {offset: j.cursor});
+      }
+    } catch { reset("Ошибка при получении файла", true); }
+  }
+
+  const unsubscribe = channel.subscribe(receive);
+  return {
+    offer, accept,
+    cancel: (id: string | undefined) => {
+      if (job && job.id === id) reset(job.phase === "ready" ? undefined : "Передача отменена", true);
+    },
+    dispose: () => { closed = true; unsubscribe(); reset(); },
+  };
+}

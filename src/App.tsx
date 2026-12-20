@@ -1,3 +1,7 @@
+import { Ink } from "./Ink";
+import { Voice } from "./Voice";
+import { Files } from "./Files";
+import { RelaySettings } from "./RelaySettings";
 import { PrivacyStudio } from "./PrivacyStudio";
 import { useEffect, useRef, useState } from "react";
 import {
@@ -148,7 +152,7 @@ function App() {
           </div>
         </div>
       </header>
-      {!active ? (
+      {!active || !r.channel ? (
         <main>
           <article>
             <h1>Удалённый доступ</h1>
@@ -248,12 +252,19 @@ function App() {
         </main>
       ) : (
         <section className="session panel">
-          <h2>Сеанс с {format(r.other)}</h2>
-          <p>Просмотр экрана и обмен текстом · Без системного управления</p>
+          <div className="session-head">
+            <h2>Сеанс с {format(r.other)}</h2>
+            <button className="exit-now" onClick={() => r.end()}>
+              <Unplug /> Завершить сеанс
+            </button>
+          </div>
+          <p>Собеседник не может управлять вашим устройством.</p>
           {r.source ? (
-            <PrivacyStudio source={r.source} broadcast={r.broadcast} stop={r.stopShare}/>
+            <PrivacyStudio channel={r.channel} source={r.source} broadcast={r.broadcast} stop={r.stopShare}/>
           ) : r.stream ? (
-            <video autoPlay muted playsInline controls ref={video} />
+            <Ink channel={r.channel}>
+              <video autoPlay muted playsInline controls ref={video} />
+            </Ink>
           ) : r.outgoing ? (
             <p>Ожидание трансляции собеседника…</p>
           ) : (
@@ -262,13 +273,13 @@ function App() {
               Показать экран
             </button>
           )}
+          {r.voicePeer && r.voiceConnection && (
+            <Voice key={r.other} peer={r.voicePeer} connection={r.voiceConnection} outgoing={r.outgoing}/>
+          )}
+          <Files channel={r.channel}/>
           <button className="primary" onClick={() => show(clip)}>
             <Clipboard />
             {clip}
-          </button>
-          <button className="danger" onClick={() => r.end()}>
-            <Unplug />
-            Завершить сеанс
           </button>
         </section>
       )}
@@ -320,7 +331,7 @@ function App() {
                 {incoming ? (
                   <>
                     <p>
-                      Разрешить обмен текстом? Показ экрана включается отдельно.
+                      Разрешить обмен текстом? Для показа экрана, голосового вызова и получения файлов потребуется отдельное согласие.
                       Подключайтесь только к знакомым устройствам.
                     </p>
                     <button className="primary" onClick={r.accept}>
@@ -382,10 +393,14 @@ function App() {
                   подтвердить запрос и отдельно разрешить показ экрана.
                 </p>
                 <p>
-                  3. В веб-версии доступны передача текста и просмотр, если
-                  браузер отправителя поддерживает захват экрана. На Android эта
-                  возможность обычно недоступна. Управление касаниями показано
-                  только на демо-телефоне.
+                  3. Для звонка нажмите «Позвонить». Микрофон включится после
+                  ответа и разрешения браузера. Получатель файла сам решает,
+                  принимать ли его и сохранять ли на устройстве.
+                </p>
+                <p>
+                  4. Во время показа нажмите «Рисовать», чтобы отметить нужное место.
+                  Захват экрана доступен не во всех мобильных браузерах.
+                  Управление касаниями в веб-версии показано только на демо-телефоне.
                 </p>
                 <p>Сервер связи: {r.online ? "подключён" : "нет соединения"}</p>
               </>
@@ -421,6 +436,9 @@ function App() {
               </>
             ) : (
               <>
+                {r.selfHosted && !r.phase && (
+                  <RelaySettings expires={r.relayExpiry} enable={r.enableRelay}/>
+                )}
                 <p>Имя в локальном профиле</p>
                 <input
                   value={name}

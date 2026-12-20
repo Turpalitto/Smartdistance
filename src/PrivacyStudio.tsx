@@ -1,10 +1,12 @@
+import { Ink, type InkChannel } from "./Ink";
 import { useEffect, useRef, useState, type PointerEvent } from "react";
 import { Pause, Play, ShieldCheck, Undo2 } from "lucide-react";
 
 type Point = { x: number; y: number };
 type Mask = { start: Point; end: Point };
 
-export function PrivacyStudio({ source, broadcast, stop }: {
+export function PrivacyStudio({ channel, source, broadcast, stop }: {
+  channel: InkChannel;
   source: MediaStream;
   broadcast: (stream: MediaStream) => boolean;
   stop: () => void;
@@ -60,11 +62,24 @@ export function PrivacyStudio({ source, broadcast, stop }: {
     }
     redraw.current = frame;
     void video.play().catch(() => setError("Не удалось открыть предпросмотр"));
-    const interval = window.setInterval(frame, 1000 / 24);
+    // Avoid redrawing identical frames on idle screens. Pointer changes also
+    // request a preview refresh, even if the capture has stopped producing frames.
+    let callback = 0, interval = 0;
+    if (typeof video.requestVideoFrameCallback === "function") {
+      const next = () => {
+        frame();
+        callback = video.requestVideoFrameCallback(next);
+      };
+      callback = video.requestVideoFrameCallback(next);
+    } else interval = window.setInterval(frame, 1000 / 24);
+    const track = source.getVideoTracks()[0];
+    track.addEventListener("mute", pause);
     const hide = () => { if (document.hidden) pause(); };
     document.addEventListener("visibilitychange", hide);
     return () => {
       clearInterval(interval);
+      if (callback) video.cancelVideoFrameCallback(callback);
+      track.removeEventListener("mute", pause);
       document.removeEventListener("visibilitychange", hide);
       video.srcObject = null;
       output.current?.getTracks().forEach(t => t.stop());
@@ -84,6 +99,7 @@ export function PrivacyStudio({ source, broadcast, stop }: {
     if (!output.current) {
       try {
         const stream = canvas.current!.captureStream(24);
+        stream.getVideoTracks()[0].contentHint = "detail";
         if (!broadcast(stream)) {
           stream.getTracks().forEach(t => t.stop());
           return;
@@ -102,6 +118,7 @@ export function PrivacyStudio({ source, broadcast, stop }: {
   return <div className="studio">
     <strong role="status">{live ? "В эфире" : output.current ? "На паузе · зритель видит чёрный экран" : "Предпросмотр · виден только вам"}</strong>
     <p>Проведите по изображению, чтобы закрыть область. Маски закреплены на экране и не перемещаются за текстом. При скрытии вкладки показ приостановится.</p>
+    <Ink channel={channel} live={live} host>
     <canvas ref={canvas} aria-label="Предпросмотр показа"
       onPointerDown={e => {
         if (!ready || !e.isPrimary || masks.current.length >= 24) return;
@@ -110,14 +127,16 @@ export function PrivacyStudio({ source, broadcast, stop }: {
         drawing.current = { start: point(e), end: point(e) };
         masks.current.push(drawing.current);
         setCount(masks.current.length);
+        redraw.current();
       }}
-      onPointerMove={e => { if (drawing.current && e.isPrimary) drawing.current.end = point(e); }}
-      onPointerUp={e => { if (drawing.current && e.isPrimary) { drawing.current.end = point(e); drawing.current = null; } }}
+      onPointerMove={e => { if (drawing.current && e.isPrimary) { drawing.current.end = point(e); redraw.current(); } }}
+      onPointerUp={e => { if (drawing.current && e.isPrimary) { drawing.current.end = point(e); drawing.current = null; redraw.current(); } }}
       onLostPointerCapture={() => { drawing.current = null; }}
     />
+    </Ink>
     {error && <p role="alert">{error}</p>}
     <div className="studio-tools">
-      <button disabled={!count} onClick={() => { pause(); masks.current.pop(); setCount(masks.current.length); }}><Undo2/>Убрать маску ({count})</button>
+      <button disabled={!count} onClick={() => { pause(); masks.current.pop(); redraw.current(); setCount(masks.current.length); }}><Undo2/>Убрать маску ({count})</button>
       <button onClick={stop}>Закрыть показ</button>
     </div>
     <button className="primary" disabled={!ready} onClick={toggle}>

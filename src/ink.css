@@ -1,0 +1,29 @@
+.ink-stage { position: relative; display: grid; place-items: center; margin: 12px 0; }
+.ink-stage > video, .ink-stage > canvas { min-width: 0; object-fit: contain; }
+.studio .ink-stage > canvas { margin: 0; }
+.ink-stage > .ink-surface {
+  position: absolute;
+  width: 0;
+  height: 0;
+  pointer-events: none;
+  overflow: hidden;
+  stroke-width: 0;
+}
+.ink-stage > .ink-surface[data-drawing="true"] { pointer-events: auto; cursor: crosshair; touch-action: none; }
+.ink-owner { color: #43ecd4; }
+.ink-helper { color: #ffcf39; }
+.ink-tools { display: flex; flex-wrap: wrap; gap: 6px; justify-content: center; margin: 8px 0; }
+.ink-tools > button {
+  min-width: 44px;
+  min-height: 44px;
+  padding-inline: 10px;
+  border-radius: 12px;
+  color: #234994;
+  background: #fff;
+  border: 1px solid #d5e0f6;
+  font-size: 14px;
+  font-weight: 700;
+}
+.ink-tools > button[aria-pressed="true"] { color: #fff; background: #2355df; border-color: #2355df; }
+.ink-tools > button:focus-visible { outline: 3px solid #245cf2; outline-offset: 2px; }
+.ink-tools > button:disabled { cursor: default; }

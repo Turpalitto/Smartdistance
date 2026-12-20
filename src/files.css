@@ -1,0 +1,45 @@
+.sd-files {
+  margin: 16px 0;
+  border: 1px solid #dfe7f7;
+  border-radius: 16px;
+  padding: 14px;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 12px;
+  background: #f7faff;
+  color: #233554;
+  font-size: 14px;
+}
+.sd-files-info {
+  flex: 1 1 220px;
+  min-width: 0;
+  overflow-wrap: anywhere;
+  display: flex;
+  gap: 10px;
+}
+.sd-files-info > svg { color: #2764fa; margin-top: 2px; }
+.sd-files-info > div { flex: 1; min-width: 0; }
+.sd-files-info strong { display: block; font-weight: 750; }
+.sd-files-bar, .sd-files-actions {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+.sd-files-actions { flex-wrap: wrap; }
+.sd-files-bar progress { flex: 1; width: 0; accent-color: #2764fa; height: 12px; }
+.sd-files-bar { margin-top: 6px; font-variant-numeric: tabular-nums; }
+.sd-files-actions :is(a, button) {
+  padding: 9px 14px;
+  min-height: 44px;
+  border-radius: 12px;
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  background: #e4edff;
+  color: #1649bf;
+  font-weight: 700;
+}
+.sd-files-actions .sd-files-dismiss { background: transparent; color: #5e6a87; }
+.sd-files-actions :is(a, button):hover { background: #d6e3ff; }
+.sd-files-actions :is(a, button):focus-visible { outline: 2px solid #2764fa; outline-offset: 3px; }

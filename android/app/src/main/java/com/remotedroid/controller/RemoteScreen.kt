@@ -184,13 +184,26 @@ fun RemoteScreen(vm: ControllerViewModel, onExit: () -> Unit) {
             }
         }
 
-        // HUD качества
+        val st = ui.stats
+        val loss = if (st.packets == 0L) "—" else "%.1f%%".format(st.lossPct)
+        val mode = when (ui.profile) {
+            com.remotedroid.core.Profile.SAVER -> "Экономия"
+            com.remotedroid.core.Profile.BALANCED -> "Баланс"
+            com.remotedroid.core.Profile.ULTRA -> "Плавность"
+        }
+        val summary = buildList {
+            add(ui.access.label)
+            add(if (ui.reconnecting) "Восстанавливаем связь…" else
+                listOfNotNull(if (ui.automatic) "Авто" else null, mode, st.route.takeIf { it.isNotBlank() }).joinToString(" · "))
+            add("${st.rttMs.takeIf { it > 0 } ?: "—"} мс · ${st.fps} fps · ${"%.1f".format(st.kbps / 1000f)} Мбит/с")
+            add(listOfNotNull("Потери $loss", st.jitterBufferMs?.let { "Буфер $it мс" },
+                st.freezes?.takeIf { it > 0 }?.let { "Зависаний $it" }).joinToString(" · "))
+        }
         Text(
-            "${ui.access.label}\n${ui.stats.rttMs} мс · ${ui.stats.fps} fps · ${"%.1f".format(ui.stats.kbps / 1000f)} Мбит · ${"%.1f".format(ui.stats.lossPct)}% потерь\n${if (ui.automatic) "Авто · " else ""}${ui.profile.name} · ${ui.stats.route}" +
-                if (ui.reconnecting) " · переподключение…" else "",
-            color = Color.White.copy(0.75f), fontSize = 11.sp,
-            modifier = Modifier.align(Alignment.BottomCenter).padding(22.dp)
-                .background(Color.Black.copy(0.35f), RoundedCornerShape(8.dp)).padding(horizontal = 8.dp, vertical = 3.dp),
+            summary.joinToString("\n"),
+            color = Color.White, fontSize = 12.sp,
+            modifier = Modifier.align(Alignment.BottomCenter).padding(18.dp)
+                .background(Color.Black.copy(0.65f), RoundedCornerShape(12.dp)).padding(horizontal = 12.dp, vertical = 7.dp),
         )
 
         // плавающая панель (spring)

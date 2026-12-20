@@ -1,0 +1,128 @@
+"""Cross-feature regression. Start loopback.cjs and Vite with VITE_LOCAL_PEER=1."""
+from pathlib import Path
+import os
+from playwright.sync_api import sync_playwright
+
+
+def click(page, label):
+    page.get_by_role("button", name=label, exact=True).click()
+
+
+def draw(author, observer, color):
+    click(author, "Рисовать")
+    surface = author.locator(".ink-surface")
+    surface.scroll_into_view_if_needed()
+    box = surface.bounding_box()
+    author.mouse.move(box["x"] + .2 * box["width"], box["y"] + .25 * box["height"])
+    author.mouse.down()
+    author.mouse.move(box["x"] + .8 * box["width"], box["y"] + .65 * box["height"], steps=12)
+    author.mouse.up()
+    selector = f".ink-{color} path"
+    observer.locator(selector).first.wait_for(state="attached")
+    observer.wait_for_function("""selector => document.querySelector(selector)?.getAttribute('d').split(' ').length > 8""", arg=selector)
+
+
+url = os.getenv("TEST_URL", "http://127.0.0.1:5173/")
+tickets = os.getenv("TEST_TURN_CODES", "").split()
+if tickets and (not url.startswith("https://") or len(tickets) != 2):
+    raise ValueError("Provide the trusted HTTPS URL and one TURN invite per participant")
+
+with sync_playwright() as pw:
+    browser = pw.chromium.launch(executable_path=os.getenv("CHROMIUM") or None, args=[
+        "--allow-loopback-in-peer-connection", "--disable-features=WebRtcHideLocalIpsWithMdns",
+        "--use-fake-device-for-media-stream", "--use-fake-ui-for-media-stream"])
+    host, viewer = [browser.new_page(viewport={"width":390,"height":844}) for i in range(2)]
+    errors = []
+    for page in [host, viewer]:
+        page.set_default_timeout(12000)
+        page.on("pageerror", lambda exc: errors.append(str(exc)))
+        if tickets:
+            page.add_init_script("""window.pcs = [];
+              window.RTCPeerConnection = class extends RTCPeerConnection {
+                constructor(opts) {
+                  super({...opts, iceTransportPolicy:'relay'});
+                  pcs.push(this);
+                }
+              };""")
+        page.goto(url)
+        page.get_by_text("Ваш ID · В сети").wait_for()
+        if tickets:
+            page.get_by_title("Мой профиль").click()
+            page.get_by_label("Одноразовый код TURN").fill(tickets[int(page == viewer)])
+            click(page, "Подключить TURN")
+            page.get_by_text("Доступен до", exact=False).wait_for()
+            page.get_by_title("Закрыть", exact=True).click()
+        page.evaluate("""() => {
+          window.mics = [];
+          const capture = navigator.mediaDevices.getUserMedia.bind(navigator.mediaDevices);
+          navigator.mediaDevices.getUserMedia = async options => {
+            const stream = await capture(options);
+            mics.push(...stream.getAudioTracks());
+            return stream;
+          };
+          const canvas = document.createElement('canvas');
+          canvas.width = 640; canvas.height = 360;
+          const ctx = canvas.getContext("2d");
+          setInterval(() => { ctx.fillStyle = '#e33';ctx.fillRect(0,0,640,360) }, 50);
+          navigator.mediaDevices.getDisplayMedia = async () => window.raw = canvas.captureStream(20);
+        }""")
+    viewer.get_by_label("ID устройства", exact=True).fill(host.locator(".number").inner_text())
+    click(viewer, "Подключиться")
+    click(host, "Разрешить")
+    click(host, "Показать экран")
+    click(host, "Начать показ")
+    viewer.wait_for_function("document.querySelector('video')?.videoWidth > 0")
+    click(host, "Позвонить")
+    click(viewer, "Отклонить")
+    host.get_by_text("Вызов отклонён").wait_for()
+    assert all(p.evaluate("mics.length === 0") for p in (host, viewer))
+    click(viewer, "Позвонить")
+    click(host, "Ответить")
+    for page in (host,viewer):
+        page.wait_for_function("document.querySelector('audio')?.srcObject?.getAudioTracks()[0]?.readyState==='live' && mics[0]?.enabled")
+        assert page.evaluate("document.body.scrollWidth <= innerWidth")
+    if tickets:
+        for page in (host, viewer):
+            page.wait_for_function("""async () => {
+              const active = pcs.filter(pc => pc.connectionState === "connected");
+              if (active.length < 3) return false;
+              for (const pc of active) {
+                const report = await pc.getStats();
+                const pair = [...report.values()].find(s => s.type === 'transport' && s.selectedCandidatePairId);
+                const id = report.get(pair?.selectedCandidatePairId)?.localCandidateId;
+                if (report.get(id)?.candidateType !== 'relay') return false;
+              }
+              return true;
+            }""")
+        print("Verified relay candidates on both sides for data, video and voice")
+    click(host, "Выключить микрофон")
+    viewer.get_by_text("Собеседник выключил микрофон", exact=False).wait_for()
+    assert host.evaluate("!mics[0].enabled")
+    click(host, "Включить микрофон")
+    print("Audio connected, mute and rejection verified")
+    draw(viewer, host, "helper")
+    draw(host, viewer, "owner")
+    click(viewer, "Отменить штрих")
+    host.locator(".ink-helper path").first.wait_for(state="detached")
+    assert host.locator(".ink-owner path").count() == 2
+    print("Bidirectional ink verified")
+    payload = bytes(range(256))*4096 + b'abc'
+    viewer.locator("input[type=file]").set_input_files({"name":"transfer.bin","mimeType":"application/octet-stream","buffer":payload})
+    click(host,"Принять файл")
+    with host.expect_download() as info:
+        host.get_by_role("link", name="Скачать файл").click()
+    assert Path(info.value.path()).read_bytes() == payload
+    print("File bytes verified",len(payload))
+    click(host,"Пауза")
+    viewer.locator(".ink-owner path").first.wait_for(state="detached")
+    assert viewer.evaluate("mics[0].enabled")
+    click(host,"Продолжить показ")
+    click(host,"Завершить звонок")
+    for p in (host,viewer):
+        p.wait_for_function("mics[0].readyState==='ended'")
+    click(host,"Завершить сеанс")
+    viewer.get_by_text("Ваш ID · В сети").wait_for()
+    assert host.evaluate("raw.getTracks().every(t => t.readyState === 'ended')")
+    assert not errors, errors
+    print("PASS")
+    browser.close()
