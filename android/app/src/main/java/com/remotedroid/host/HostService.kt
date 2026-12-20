@@ -338,6 +338,7 @@ class HostService : Service() {
                 if (!assist) {
                     caps.add("share-v1")
                     caps.add("bulk-v2")
+                    caps.add("resume-v1")
                     if (com.remotedroid.core.canExtendFiles()) caps.add("files-32")
                     val tools = rtc.collaboration(video = { show ->
                         session === owner && track?.setEnabled(show) == true
@@ -368,7 +369,11 @@ class HostService : Service() {
                 val rtc = peer ?: return@launch
                 when (msg) {
                     is com.remotedroid.core.Share -> if (msg.op == "ready" && msg.id == "v1")
-                        ui.value.tools?.enable(msg.n == 32 && com.remotedroid.core.canExtendFiles(), msg.data == "bulk-v2") else ui.value.tools?.receive(msg)
+                        ui.value.tools?.enable(
+                            msg.n == 32 && com.remotedroid.core.canExtendFiles(),
+                            msg.data == "bulk-v2" || msg.data == "resume-v1",
+                            msg.data == "resume-v1"
+                        ) else ui.value.tools?.receive(msg)
                     is Quality -> if (msg.kbps in 300..12000 && msg.fps in 10..60 && msg.scale in 1f..3f) rtc.applyQuality(msg)
                     is Ping -> rtc.send(Pong(msg.ts))
                     else -> {

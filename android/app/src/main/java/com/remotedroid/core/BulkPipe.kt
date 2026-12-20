@@ -21,17 +21,21 @@ private const val END = 5
 private const val DONE = 6
 private const val CANCEL = 7
 private const val HOLD = 8
+private const val REQUEST_PREFIX = 9
+private const val PREFIX_HASH = 10
+private const val READY = 11
 
-enum class BulkPhase { IDLE, ASK, WAIT, SEND, RECEIVE, VERIFY }
+enum class BulkPhase { IDLE, ASK, WAIT, SEND, RECEIVE, VERIFY, CHECK, COPY }
 data class BulkState(
     val phase: BulkPhase = BulkPhase.IDLE,
     val id: UUID = UUID(0, 0), val name: String = "", val size: Long = 0,
-    val offset: Long = 0, val held: Boolean = false, val notice: String = "",
+    val offset: Long = 0, val resumable: Boolean = false, val held: Boolean = false, val notice: String = "",
 )
 
 // One serial IO worker per session. A bounded mailbox and ACK window keep heap usage
 // independent of file size. All provider access happens away from the UI thread.
 class BulkPipe(private val transmit: (ByteArray) -> Boolean) {
+    @Volatile internal var allowResume = true
     private val current = MutableStateFlow(BulkState())
     val state = current.asStateFlow()
     private var s: BulkState
@@ -43,11 +47,18 @@ class BulkPipe(private val transmit: (ByteArray) -> Boolean) {
     private var output: OutputStream? = null
     private val digest = MessageDigest.getInstance("SHA-256")
     private var confirmed = 0L
+    private var partial: (() -> InputStream)? = null
+    private var destination: (() -> OutputStream)? = null
+    @Volatile private var cancelled: UUID? = null
     private val worker = CoroutineScope(Dispatchers.IO + SupervisorJob()).launch {
         try {
             while (isActive) {
                 val task = if (s.phase == BulkPhase.IDLE) jobs.receive()
-                    else withTimeoutOrNull(if (s.held) 300000L else 90000L) { jobs.receive() }
+                    else withTimeoutOrNull(when {
+                        s.phase == BulkPhase.CHECK -> 900000L
+                        s.held || s.phase == BulkPhase.ASK || s.phase == BulkPhase.WAIT -> 300000L
+                        else -> 90000L
+                    }) { jobs.receive() }
                 try {
                     if (task == null) stop("Время ожидания истекло") else task()
                 } catch (e: CancellationException) { throw e }
@@ -63,12 +74,18 @@ class BulkPipe(private val transmit: (ByteArray) -> Boolean) {
         if (!jobs.trySend(task).isSuccess) close()
     }
     fun close() { worker.cancel() }
-    fun cancel(id: UUID) = enqueue { if (id == s.id) stop("Передача отменена") }
+    fun cancel(id: UUID) {
+        if (id == s.id) cancelled = id
+        enqueue { if (id == s.id) stop("Передача отменена") }
+    }
     private fun clear(text: String) {
         runCatching { input?.close() }
         runCatching { output?.close() }
         input = null
         source = null
+        partial = null
+        destination = null
+        cancelled = null
         output = null
         digest.reset()
         confirmed = 0L
@@ -76,7 +93,11 @@ class BulkPipe(private val transmit: (ByteArray) -> Boolean) {
     }
     private fun stop(reason: String) {
         if (s.phase != BulkPhase.IDLE) runCatching { send(CANCEL) }
-        val partial = if (output != null) " Удалите незавершённый файл." else ""
+        val partial = when {
+            output == null -> ""
+            !s.resumable || s.offset == s.size -> " Удалите незавершённый документ."
+            else -> " Сохраните неполный файл для докачки."
+        }
         clear(reason + partial)
     }
     private fun safe(name: String) = name.replace(Regex("[^\\p{L}\\p{N}_. ()-]"), "_")
@@ -100,6 +121,54 @@ class BulkPipe(private val transmit: (ByteArray) -> Boolean) {
         s = s.copy(phase = BulkPhase.RECEIVE)
         send(ACCEPT)
     }
+    fun resume(id: UUID, length: () -> Long, prefix: () -> InputStream, create: () -> OutputStream) = enqueue {
+        if (s.phase != BulkPhase.ASK || s.id != id || !s.resumable) return@enqueue
+        val count = length()
+        if (count !in 1 until s.size) {
+            stop("Нужен неполный файл с известным размером.")
+            return@enqueue
+        }
+        partial = prefix
+        destination = create
+        s = s.copy(phase = BulkPhase.CHECK, offset = count)
+        send(REQUEST_PREFIX, count)
+    }
+
+    // Only the sender publishes a hash. The receiver never sends local document bytes or hashes.
+    private fun scan(reader: DataInputStream, count: Long, include: Boolean): ByteArray {
+        val checkHash = MessageDigest.getInstance("SHA-256")
+        val block = ByteArray(128 * 1024)
+        var left = count
+        while (left > 0) {
+            check(worker.isActive && cancelled != s.id)
+            val len = minOf(left, block.size.toLong()).toInt()
+            reader.readFully(block, 0, len)
+            checkHash.update(block, 0, len)
+            if (include) {
+                digest.update(block, 0, len)
+                output?.write(block, 0, len)
+            }
+            left -= len
+        }
+        return checkHash.digest()
+    }
+
+    private fun restore(expected: ByteArray) {
+        fun matches(copy: Boolean) = DataInputStream(requireNotNull(partial).invoke()).use {
+            MessageDigest.isEqual(scan(it, s.offset, copy), expected) && it.read() == -1
+        }
+        if (!matches(false)) {
+            stop("Начало файла не совпало. Повторите с правильным документом.")
+            return
+        }
+        s = s.copy(phase = BulkPhase.COPY)
+        output = BufferedOutputStream(requireNotNull(destination).invoke(), 65536)
+        check(matches(true))
+        confirmed = s.offset
+        s = s.copy(phase = BulkPhase.RECEIVE)
+        send(READY, s.offset)
+    }
+
     fun pause(id: UUID, value: Boolean) = enqueue {
         if (s.phase != BulkPhase.SEND || s.id != id || s.held == value) return@enqueue
         s = s.copy(held = value)
@@ -129,6 +198,11 @@ class BulkPipe(private val transmit: (ByteArray) -> Boolean) {
 
     fun receive(bytes: ByteArray) {
         if (bytes.size !in HEADER..HEADER+BLOCK) return
+        if (bytes[0].toInt() == CANCEL) {
+            val frame = ByteBuffer.wrap(bytes)
+            val id = UUID(frame.getLong(1), frame.getLong(9))
+            if (s.id == id) cancelled = id
+        }
         enqueue {
             val buf = ByteBuffer.wrap(bytes)
             val op = buf.get().toInt()
@@ -139,23 +213,41 @@ class BulkPipe(private val transmit: (ByteArray) -> Boolean) {
                     send(CANCEL, id = id)
                 } else {
                     val name = String(bytes, HEADER, buf.remaining(), Charsets.UTF_8)
-                    s = BulkState(BulkPhase.ASK, id, safe(name), n)
+                    s = BulkState(BulkPhase.ASK, id, safe(name), n, resumable = allowResume)
                 }
                 return@enqueue
             }
             if (s.phase == BulkPhase.IDLE || id != s.id) return@enqueue
             if (op == CANCEL) {
-                clear(if (output == null) "Передача отменена" else "Передача отменена. Удалите неполный файл.")
+                clear(if (output == null || !s.resumable) "Передача отменена" else "Передача отменена. Можно повторить с докачкой.")
                 return@enqueue
             }
             when (s.phase) {
-                BulkPhase.WAIT -> if (op == ACCEPT) {
+                BulkPhase.WAIT -> if (op == ACCEPT || op == REQUEST_PREFIX) {
+                    check(!buf.hasRemaining() && (if (op == ACCEPT) n == 0L else allowResume && n in 1 until s.size))
                     input = DataInputStream(BufferedInputStream(requireNotNull(source).invoke(), 65536))
-                    s = s.copy(phase = BulkPhase.SEND)
-                    pump()
+                    if (op == REQUEST_PREFIX) {
+                        s = s.copy(phase = BulkPhase.CHECK, offset = n)
+                        send(PREFIX_HASH, n, scan(requireNotNull(input), n, true))
+                    } else {
+                        s = s.copy(phase = BulkPhase.SEND)
+                        pump()
+                    }
+                }
+                BulkPhase.CHECK -> {
+                    check(n == s.offset)
+                    if (input != null) {
+                        check(op == READY && !buf.hasRemaining())
+                        confirmed = n
+                        s = s.copy(phase = BulkPhase.SEND)
+                        pump()
+                    } else {
+                        check(op == PREFIX_HASH && buf.remaining() == 32)
+                        restore(bytes.copyOfRange(HEADER, bytes.size))
+                    }
                 }
                 BulkPhase.SEND -> if (op == ACK) {
-                    check(n > confirmed && n <= s.offset && n % BLOCK == 0L)
+                    check(n > confirmed && n <= s.offset && (n - confirmed) % BLOCK == 0L)
                     confirmed = n
                     pump()
                 }
@@ -168,7 +260,10 @@ class BulkPipe(private val transmit: (ByteArray) -> Boolean) {
                         digest.update(bytes, HEADER, len)
                         val next = n + len
                         s = s.copy(offset = next)
-                        if (next % (WINDOW / 2) == 0L) send(ACK, next)
+                        if (next - confirmed == WINDOW / 2) {
+                            confirmed = next
+                            send(ACK, next)
+                        }
                     }
                     END -> {
                         check(n == s.size && s.offset == n && buf.remaining() == 32)

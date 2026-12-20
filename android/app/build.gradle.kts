@@ -16,8 +16,8 @@ android {
         applicationId = "com.remotedroid"
         minSdk = 26 // continueStroke() для живых жестов требует API 26
         targetSdk = 34
-        versionCode = 5
-        versionName = "1.4.0"
+        versionCode = 6
+        versionName = "1.5.0"
         // Configure a trusted WSS endpoint at build time.
         buildConfigField("String", "SIGNALING_URL", "\"$signalUrl\"")
     }

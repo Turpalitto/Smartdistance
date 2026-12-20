@@ -68,8 +68,9 @@ class Collaboration(
         private set
     @Volatile var streaming = false
         private set
-    fun enable(large: Boolean = false, stream: Boolean = false) {
+    fun enable(large: Boolean = false, stream: Boolean = false, resume: Boolean = false) {
         if (closed || enabled) return
+        bulk?.allowResume = stream && resume
         streaming = stream && bulk != null
         extended = large
         enabled = true

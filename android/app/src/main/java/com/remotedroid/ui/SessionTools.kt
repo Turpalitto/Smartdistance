@@ -236,14 +236,28 @@ private fun BulkPanel(c: Collaboration, pipe: BulkPipe, state: BulkState) {
             } catch (_: Exception) { c.notice = "Не удалось узнать размер. Выберите локальный файл." }
         }
     }
+    var prefixUri by rememberSaveable { mutableStateOf<String?>(null) }
     val save = rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument("application/octet-stream")) { uri ->
         val id = accepting
+        val prefix = prefixUri?.let { android.net.Uri.parse(it) }
         accepting = null
+        prefixUri = null
         if (id == state.id.toString() && state.phase == BulkPhase.ASK) {
-            if (uri != null && uri.scheme == "content")
-                pipe.accept(state.id) { requireNotNull(resolver.openOutputStream(uri, "w")) }
-            else pipe.cancel(state.id)
+            if (uri == null || uri.scheme != "content" || uri == prefix) pipe.cancel(state.id)
+            else if (prefix == null) pipe.accept(state.id) { requireNotNull(resolver.openOutputStream(uri, "wt")) }
+            else pipe.resume(state.id, length = {
+                resolver.query(prefix, arrayOf(OpenableColumns.SIZE), null, null, null)?.use {
+                    if (it.moveToFirst() && !it.isNull(0)) it.getLong(0) else -1L
+                } ?: -1L
+            }, prefix = { requireNotNull(resolver.openInputStream(prefix)) },
+                create = { requireNotNull(resolver.openOutputStream(uri, "wt")) })
         }
+    }
+    val previous = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
+        if (accepting == state.id.toString() && state.phase == BulkPhase.ASK && uri?.scheme == "content") {
+            prefixUri = uri.toString()
+            save.launch(state.name)
+        } else accepting = null
     }
     val formatted = android.text.format.Formatter.formatFileSize(LocalContext.current, state.size)
     when (state.phase) {
@@ -254,15 +268,30 @@ private fun BulkPanel(c: Collaboration, pipe: BulkPipe, state: BulkState) {
         BulkPhase.ASK -> AlertDialog(
             onDismissRequest = { pipe.cancel(state.id) },
             title = { Text("Принять файл?") },
-            text = { Text("${state.name} · $formatted\nЗапись сразу в выбранный документ. Дождитесь проверки SHA-256. При обрыве удалите неполный файл.") },
+            text = {
+                Column {
+                    Text("${state.name} · $formatted\nДождитесь проверки SHA-256.")
+                    if (state.resumable) {
+                        Text("Для докачки выберите неполный файл, затем место для новой полной копии. Отправитель узнает размер сохранённой части.")
+                        OutlinedButton({
+                            if (c.pause(true)) {
+                                accepting = state.id.toString()
+                                previous.launch(arrayOf("*/*"))
+                            }
+                        }, enabled = accepting == null) { Text("Докачать") }
+                    }
+                }
+            },
             confirmButton = { TextButton({
                 if (c.pause(true)) { accepting = state.id.toString(); save.launch(state.name) }
-            }, enabled = accepting == null) { Text("Выбрать место") } },
+            }, enabled = accepting == null) { Text("С начала") } },
             dismissButton = { TextButton({ pipe.cancel(state.id) }) { Text("Отклонить") } }
         )
         else -> {
             val label = when {
                 state.held -> "Пауза"
+                state.phase == BulkPhase.CHECK -> "Сверка начала файла"
+                state.phase == BulkPhase.COPY -> "Копирование начала"
                 state.phase == BulkPhase.WAIT -> "Ждём согласия"
                 state.phase == BulkPhase.VERIFY -> "Проверка SHA-256"
                 state.phase == BulkPhase.SEND -> "Отправка"

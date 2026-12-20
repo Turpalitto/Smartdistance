@@ -190,8 +190,10 @@ class ControllerViewModel(app: Application) : AndroidViewModel(app) {
                         if ("share-v1" in msg.caps) {
                             val large = "files-32" in msg.caps && com.remotedroid.core.canExtendFiles()
                             val streaming = "bulk-v2" in msg.caps
-                            ui.value.tools?.enable(large, streaming)
-                            peer?.send(com.remotedroid.core.Share("ready", "v1", if (large) 32 else 0, if (streaming) "bulk-v2" else ""))
+                            val resume = streaming && "resume-v1" in msg.caps
+                            val mode = if (resume) "resume-v1" else if (streaming) "bulk-v2" else ""
+                            ui.value.tools?.enable(large, streaming, resume)
+                            peer?.send(com.remotedroid.core.Share("ready", "v1", if (large) 32 else 0, mode))
                         }
                         ui.update { it.copy(device = msg.device, remoteW = msg.w, remoteH = msg.h) }
                     }
