@@ -107,7 +107,7 @@ class ControllerViewModel(app: Application) : AndroidViewModel(app) {
                     ui.update { it.copy(phase = Phase.WAITING_CONSENT, message = "Ждём разрешения владельца…") }
                 }
             }
-            "accepted" -> if (ui.value.phase == Phase.WAITING_CONSENT) startPeer(requestedVoice && s.voice)
+            "accepted" -> if (ui.value.phase == Phase.WAITING_CONSENT) startPeer(requestedVoice && s.voice, s.av1)
             "rejected" -> fail("Владелец отклонил запрос")
             "error" -> when (s.reason) {
                 "bad_pass" -> fail("Неверный пароль")
@@ -122,7 +122,7 @@ class ControllerViewModel(app: Application) : AndroidViewModel(app) {
         }
     }
 
-    private fun startPeer(voice: Boolean) {
+    private fun startPeer(voice: Boolean, av1: Boolean) {
         ui.update { it.copy(phase = Phase.NEGOTIATING, message = "Устанавливаем защищённый канал…") }
         val p = RtcPeer(getApplication(), sig!!, remote, isHost = false, lanOnly = lanOnly, listener = listener(generation), voice = voice)
         peer = p
@@ -130,7 +130,7 @@ class ControllerViewModel(app: Application) : AndroidViewModel(app) {
             delay(25_000)
             if (peer === p && ui.value.phase == Phase.NEGOTIATING) fail("Не удалось согласовать видеоканал")
         }
-        viewModelScope.launch { runCatching { p.startOffer() }.onFailure { if (peer === p) fail("Не удалось начать сессию") } }
+        viewModelScope.launch { runCatching { p.startOffer(av1) }.onFailure { if (peer === p) fail("Не удалось начать сессию") } }
     }
 
     private fun listener(token: Int) = object : RtcPeer.Listener {
@@ -138,14 +138,21 @@ class ControllerViewModel(app: Application) : AndroidViewModel(app) {
             viewModelScope.launch {
                 if (token != generation) return@launch
                 when (state) {
-                    PeerConnection.PeerConnectionState.DISCONNECTED -> {
+                    PeerConnection.PeerConnectionState.DISCONNECTED,
+                    PeerConnection.PeerConnectionState.FAILED -> {
+                        if (dropJob?.isActive == true) return@launch
+                        adaptation.reset()
                         ui.value.tools?.microphone(false)
                         ui.update { it.copy(reconnecting = true) }
                         dropJob?.cancel()
-                        dropJob = viewModelScope.launch { delay(10_000); fail("Соединение потеряно") }
+                        dropJob = viewModelScope.launch {
+                            delay(1800)
+                            if (token == generation && ui.value.phase == Phase.LIVE) peer?.recoverRoute()
+                            delay(10200)
+                            if (token == generation) fail("Соединение потеряно")
+                        }
                     }
                     PeerConnection.PeerConnectionState.CONNECTED -> { dropJob?.cancel(); ui.update { it.copy(reconnecting = false) } }
-                    PeerConnection.PeerConnectionState.FAILED -> viewModelScope.launch { fail("Соединение не удалось") }
                     else -> Unit
                 }
             }
@@ -181,8 +188,9 @@ class ControllerViewModel(app: Application) : AndroidViewModel(app) {
                     is com.remotedroid.core.Share -> ui.value.tools?.receive(msg)
                     is Hello -> {
                         if ("share-v1" in msg.caps) {
-                            ui.value.tools?.enable()
-                            peer?.send(com.remotedroid.core.Share("ready", "v1"))
+                            val large = "files-32" in msg.caps && com.remotedroid.core.canExtendFiles()
+                            ui.value.tools?.enable(large)
+                            peer?.send(com.remotedroid.core.Share("ready", "v1", if (large) 32 else 0))
                         }
                         ui.update { it.copy(device = msg.device, remoteW = msg.w, remoteH = msg.h) }
                     }

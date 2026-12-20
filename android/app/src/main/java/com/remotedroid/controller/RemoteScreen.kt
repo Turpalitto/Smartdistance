@@ -194,7 +194,7 @@ fun RemoteScreen(vm: ControllerViewModel, onExit: () -> Unit) {
         val summary = buildList {
             add(ui.access.label)
             add(if (ui.reconnecting) "Восстанавливаем связь…" else
-                listOfNotNull(if (ui.automatic) "Авто" else null, mode, st.route.takeIf { it.isNotBlank() }).joinToString(" · "))
+                listOfNotNull(if (ui.automatic) "Авто" else null, mode, st.codec.takeIf { it.isNotBlank() }, st.route.takeIf { it.isNotBlank() }).joinToString(" · "))
             add("${st.rttMs.takeIf { it > 0 } ?: "—"} мс · ${st.fps} fps · ${"%.1f".format(st.kbps / 1000f)} Мбит/с")
             add(listOfNotNull("Потери $loss", st.jitterBufferMs?.let { "Буфер $it мс" },
                 st.freezes?.takeIf { it > 0 }?.let { "Зависаний $it" }).joinToString(" · "))

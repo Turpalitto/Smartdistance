@@ -20,7 +20,7 @@ with sync_playwright() as pw:
       const src = window.src = document.createElement('canvas');
       src.width=400; src.height=200;
       const ctx = src.getContext('2d');
-      setInterval(()=>{ctx.fillStyle='red';ctx.fillRect(0,0,500,500)},35);
+      window.redTimer=setInterval(()=>{ctx.fillStyle='red';ctx.fillRect(0,0,500,500)},35);
       navigator.mediaDevices.getDisplayMedia=async()=>window.raw=src.captureStream(25);
     }""")
     viewer.get_by_label("ID устройства", exact=True).fill(host.locator(".number").inner_text())
@@ -38,6 +38,7 @@ with sync_playwright() as pw:
     host.mouse.down()
     move(.75)
     host.mouse.up()
+    host.get_by_role("checkbox", name="Экономия трафика", exact=False).check()
     click(host, "Начать показ")
     viewer.wait_for_function('document.querySelector("video")?.videoWidth===400')
     viewer.evaluate("""() => {
@@ -52,6 +53,21 @@ with sync_playwright() as pw:
     viewer.wait_for_function("pixel(10)[0]>200")
     assert viewer.evaluate("pixel(200)[0]<40")
     print("WebRTC decoded pixels",viewer.evaluate("[pixel(10),pixel(200)]"))
+    # Let motion analysis enter idle. A single final change must not be lost.
+    host.wait_for_timeout(1400)
+    host.evaluate("""() => {
+      clearInterval(redTimer);
+      const ctx = src.getContext('2d');
+      ctx.fillStyle = 'blue'; ctx.fillRect(0,0,400,200);
+      raw.getVideoTracks()[0].requestFrame();
+    }""")
+    viewer.wait_for_function('pixel(10)[2]>200')
+    assert viewer.evaluate("pixel(200)[2]<80")
+    host.evaluate("""() => {
+      const ctx=src.getContext('2d');
+      window.redTimer=setInterval(()=>{ctx.fillStyle='red';ctx.fillRect(0,0,500,500)},35);
+    }""")
+    viewer.wait_for_function('pixel(10)[0]>200')
     click(host, "Пауза")
     viewer.wait_for_function("pixel(10)[0]<20")
     click(host, "Продолжить показ")

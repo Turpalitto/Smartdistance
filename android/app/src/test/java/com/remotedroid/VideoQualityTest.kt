@@ -55,6 +55,7 @@ class VideoQualityTest {
         fun add(type: String, id: String, vararg pairs: Pair<String, Any>) {
             stats[id] = RTCStats(time, type, id, mapOf(*pairs))
         }
+        add("codec", "video-codec", "mimeType" to "video/AV1")
         add("transport", "transport", "selectedCandidatePairId" to "active")
         add("candidate-pair", "active", "currentRoundTripTime" to .025, "state" to "succeeded",
             "localCandidateId" to "local", "remoteCandidateId" to "remote")
@@ -63,7 +64,7 @@ class VideoQualityTest {
         add("local-candidate", "local", "candidateType" to "host")
         add("remote-candidate", "remote", "candidateType" to "relay")
         val inbound = mutableMapOf<String, Any>(
-            "kind" to "video", "transportId" to "transport", "ssrc" to ssrc,
+            "kind" to "video", "codecId" to "video-codec", "transportId" to "transport", "ssrc" to ssrc,
             "bytesReceived" to bytes, "packetsReceived" to received,
             "jitterBufferDelay" to delay, "jitterBufferEmittedCount" to emitted,
             "freezeCount" to freezes,
@@ -85,6 +86,7 @@ class VideoQualityTest {
         outgoing.read(a)
         val stats = incoming.read(b)
         assertEquals(25, stats.rttMs)
+        assertEquals("AV1", stats.codec)
         assertEquals("TURN", stats.route)
         assertEquals(2000, stats.kbps)
         assertEquals(100L, stats.packets)

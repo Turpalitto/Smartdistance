@@ -21,6 +21,7 @@ services:
     restart: unless-stopped
     environment:
       TRUST_CADDY: "1"
+      MAX_CLIENTS: ${MAX_CLIENTS:-500}
     networks: [private]
     read_only: true
     cap_drop: [ALL]

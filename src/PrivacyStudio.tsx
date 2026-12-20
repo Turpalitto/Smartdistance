@@ -1,3 +1,4 @@
+import { MotionMap, WIDTH, HEIGHT } from "./motion";
 import { Ink, type InkChannel } from "./Ink";
 import { useEffect, useRef, useState, type PointerEvent } from "react";
 import { Pause, Play, ShieldCheck, Undo2 } from "lucide-react";
@@ -17,6 +18,8 @@ export function PrivacyStudio({ channel, source, broadcast, stop }: {
   const output = useRef<MediaStream | null>(null);
   const redraw = useRef<() => boolean>(() => false);
   const paused = useRef(true);
+  const economical = useRef(false);
+  const [limited, setLimited] = useState(false);
   const [live, setLive] = useState(false);
   const [count, setCount] = useState(0);
   const [ready, setReady] = useState(false);
@@ -35,6 +38,11 @@ export function PrivacyStudio({ channel, source, broadcast, stop }: {
     video.muted = true;
     video.playsInline = true;
     video.srcObject = source;
+    const probe = document.createElement("canvas");
+    probe.width = WIDTH;
+    probe.height = HEIGHT;
+    let sampler = probe.getContext("2d", {willReadFrequently: true});
+    let map = new MotionMap(), lastSample = 0;
     let width = 0, height = 0;
     function frame() {
       if (video.readyState < 2 || !video.videoWidth) return false;
@@ -58,26 +66,54 @@ export function PrivacyStudio({ channel, source, broadcast, stop }: {
         ctx.fillRect(Math.floor(Math.min(start.x,end.x)*w)-2, Math.floor(Math.min(start.y,end.y)*h)-2,
           Math.ceil(Math.abs(start.x-end.x)*w)+4, Math.ceil(Math.abs(start.y-end.y)*h)+4);
       }
+      if (changed || paused.current) {
+        map = new MotionMap();
+        lastSample = 0;
+      }
       return !changed;
     }
     redraw.current = frame;
     void video.play().catch(() => setError("Не удалось открыть предпросмотр"));
     // Avoid redrawing identical frames on idle screens. Pointer changes also
     // request a preview refresh, even if the capture has stopped producing frames.
-    let callback = 0, interval = 0;
+    let callback = 0, interval = 0, trailing = 0;
+    function update() {
+      clearTimeout(trailing);
+      const now = performance.now();
+      // Never skip geometry checks, explicit redraws or pause transitions.
+      if (map.mode === "idle" && !paused.current && now - lastSample < 90 &&
+          width === video.videoWidth && height === video.videoHeight) {
+        // A final change must reach the viewer even if capture goes quiet immediately.
+        trailing = window.setTimeout(update, Math.ceil(90 - (now - lastSample)));
+        return;
+      }
+      if (!frame() || paused.current || !sampler || now - lastSample < 90) return;
+      lastSample = now;
+      try {
+        sampler.drawImage(surface, 0, 0, WIDTH, HEIGHT);
+        map.sample(sampler.getImageData(0, 0, WIDTH, HEIGHT).data);
+        const track = output.current?.getVideoTracks()[0];
+        const hint = !economical.current && map.mode === "motion" && surface.width * surface.height > 1280 * 720 ? "motion" : "detail";
+        if (track && track.contentHint !== hint) track.contentHint = hint;
+      } catch {
+        sampler = null;
+        map = new MotionMap();
+      }
+    }
     if (typeof video.requestVideoFrameCallback === "function") {
       const next = () => {
-        frame();
+        update();
         callback = video.requestVideoFrameCallback(next);
       };
       callback = video.requestVideoFrameCallback(next);
-    } else interval = window.setInterval(frame, 1000 / 24);
+    } else interval = window.setInterval(update, 1000 / 30);
     const track = source.getVideoTracks()[0];
     track.addEventListener("mute", pause);
     const hide = () => { if (document.hidden) pause(); };
     document.addEventListener("visibilitychange", hide);
     return () => {
       clearInterval(interval);
+      clearTimeout(trailing);
       if (callback) video.cancelVideoFrameCallback(callback);
       track.removeEventListener("mute", pause);
       document.removeEventListener("visibilitychange", hide);
@@ -98,7 +134,7 @@ export function PrivacyStudio({ channel, source, broadcast, stop }: {
     if (!redraw.current()) return;
     if (!output.current) {
       try {
-        const stream = canvas.current!.captureStream(24);
+        const stream = canvas.current!.captureStream(economical.current ? 24 : 60);
         stream.getVideoTracks()[0].contentHint = "detail";
         if (!broadcast(stream)) {
           stream.getTracks().forEach(t => t.stop());
@@ -135,6 +171,13 @@ export function PrivacyStudio({ channel, source, broadcast, stop }: {
     />
     </Ink>
     {error && <p role="alert">{error}</p>}
+    {!output.current && <label className="studio-limit">
+      <input type="checkbox" checked={limited} onChange={event => {
+        economical.current = event.target.checked;
+        setLimited(economical.current);
+      }}/>
+      Экономия трафика · до 24 кадров/с
+    </label>}
     <div className="studio-tools">
       <button disabled={!count} onClick={() => { pause(); masks.current.pop(); redraw.current(); setCount(masks.current.length); }}><Undo2/>Убрать маску ({count})</button>
       <button onClick={stop}>Закрыть показ</button>

@@ -6,6 +6,7 @@ data class LinkStats(
     val kbps: Int = 0,
     val lossPct: Float = 0f,
     val route: String = "",
+    val codec: String = "",
     val packets: Long = 0,
     val jitterBufferMs: Int? = null,
     val freezes: Int? = null,
@@ -16,6 +17,7 @@ data class LinkStats(
  * This slower loop adjusts the profile ceiling. Counts assume one report per second.
  */
 class AutoQuality {
+    private val trend = QueueTrend()
     private var bad = 0
     private var stressed = 0
     private var good = 0
@@ -28,9 +30,11 @@ class AutoQuality {
     fun sample(profile: Profile, stats: LinkStats): Profile {
         // Sparse updates on static screens are normal. Missing data breaks a streak.
         if (stats.packets < 20 || stats.lossPct !in 0f..100f) {
+            trend.reset()
             clearStreaks()
             return profile
         }
+        val warning = trend.sample(stats)
         val queue = stats.jitterBufferMs ?: 0
         val froze = (stats.freezes ?: 0) > 0
         val congested = stats.rttMs >= 220 || stats.lossPct >= 4f || queue >= 180
@@ -42,6 +46,7 @@ class AutoQuality {
         good = if (stable) good + 1 else 0
         val next = when {
             bad >= 2 -> Profile.SAVER
+            warning && profile == Profile.ULTRA -> Profile.BALANCED
             stressed >= 3 -> if (profile == Profile.ULTRA) Profile.BALANCED else Profile.SAVER
             good >= recovery && profile == Profile.SAVER -> Profile.BALANCED
             good >= recovery && profile == Profile.BALANCED -> Profile.ULTRA
@@ -66,6 +71,7 @@ class AutoQuality {
     private fun clearStreaks() { bad = 0; stressed = 0; good = 0 }
 
     fun reset() {
+        trend.reset()
         clearStreaks()
         recovery = 10
         probeLeft = 0

@@ -8,11 +8,14 @@ import { pathToFileURL } from "node:url";
 const idPattern = /^[1-9][0-9]{8}$/;
 const messages = new Set(["offer", "answer", "ice", "bye", "error", "accepted", "rejected"]);
 
-export function createServer({port = 8080, timeout = 45000, trustCaddy = false} = {}) {
-  const wss = new WebSocketServer({port, maxPayload: 65536});
+export function createServer({port = 8080, timeout = 45000, trustCaddy = false, host, capacity = 500} = {}) {
+  if (!Number.isInteger(capacity) || capacity < 2 || capacity > 50000) throw Error("Invalid capacity");
+  const wss = new WebSocketServer({port, host, maxPayload: 65536});
   const clients = new Map(), attempts = new Map();
   function send(ws, data) {
-    if (ws.readyState === WebSocket.OPEN) ws.send(JSON.stringify(data));
+    if (ws.readyState !== WebSocket.OPEN) return;
+    if (ws.bufferedAmount > 512 * 1024) return ws.terminate();
+    ws.send(JSON.stringify(data));
   }
   function unlink(ws, notify = false) {
     const pair = ws.pair;
@@ -26,12 +29,14 @@ export function createServer({port = 8080, timeout = 45000, trustCaddy = false} 
     const now = Date.now();
     const bucket = attempts.get(ip);
     if (!bucket || now >= bucket.expires) {
+      if (!bucket && attempts.size >= 10000) return false;
       attempts.set(ip, {expires: now + 60000, count:1});
       return true;
     }
     return ++bucket.count <= 12;
   }
   wss.on("connection", (ws, req) => {
+    if (clients.size >= capacity) return ws.close(1013, "Server busy");
     const forwarded = req.headers["x-forwarded-for"];
     const ip = trustCaddy && isIP(forwarded || "") ? forwarded : req.socket.remoteAddress;
     do { ws.id = String(randomInt(100000000, 1000000000)); } while (clients.has(ws.id));
@@ -76,7 +81,7 @@ export function createServer({port = 8080, timeout = 45000, trustCaddy = false} 
       else if (!pair.accepted) return;
       if ((type === "offer" && ws !== pair.viewer) || (type === "answer" && ws !== pair.host)) return;
       const {sdp, mid, idx, cand, reason} = m;
-      send(target, {type, from:ws.id, ...(type === "accepted" ? {voice:pair.voice && m.voice === true} : {}), sdp, mid, idx, cand, reason});
+      send(target, {type, from:ws.id, ...(type === "accepted" ? {voice:pair.voice && m.voice === true, av1:m.av1 === true} : {}), sdp, mid, idx, cand, reason});
     });
   });
   const heartbeat = setInterval(() => {
@@ -91,5 +96,5 @@ export function createServer({port = 8080, timeout = 45000, trustCaddy = false} 
 }
 if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
   const port = Number(process.env.PORT || 8080);
-  createServer({port, trustCaddy: process.env.TRUST_CADDY === "1"}).on("listening", () => console.log("Smartdistance signaling", port));
+  createServer({port, capacity:Number(process.env.MAX_CLIENTS || 500), trustCaddy: process.env.TRUST_CADDY === "1"}).on("listening", () => console.log("Smartdistance signaling", port));
 }

@@ -29,14 +29,15 @@ import java.io.ByteArrayOutputStream
 
 private fun Collaboration.prepare(board: Boolean, load: () -> Pair<String, ByteArray>) {
     if (!enabled || transfer != null) return
+    val max = if (board) FILE_LIMIT else limit
     notice = "Подготовка…"
     scope.launch {
         try {
             val (name, data) = withContext(Dispatchers.IO) { load() }
-            if (data.size in 1..FILE_LIMIT) offer(name, data, board)
-            else notice = "Выберите непустой файл до 8 МиБ"
+            if (data.size in 1..max) offer(name, data, board)
+            else notice = "Выберите непустой файл до ${max / 1048576} МиБ"
         } catch (e: CancellationException) { throw e }
-        catch (_: Exception) { notice = "Не удалось прочитать данные. Лимит 8 МиБ" }
+        catch (_: Exception) { notice = "Не удалось прочитать данные. Лимит ${max / 1048576} МиБ" }
     }
 }
 
@@ -49,8 +50,20 @@ fun SessionTools(c: Collaboration, renderer: SurfaceViewRenderer? = null) {
     var saving by rememberSaveable { mutableStateOf<String?>(null) }
     val pick = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
         if (uri != null && uri.scheme == "content") c.prepare(false) {
-            val name = resolver.query(uri, arrayOf(OpenableColumns.DISPLAY_NAME), null, null, null)
-                ?.use { if (it.moveToFirst()) it.getString(0) else null } ?: "document.bin"
+            val info = resolver.query(uri, arrayOf(OpenableColumns.DISPLAY_NAME, OpenableColumns.SIZE), null, null, null)
+                ?.use { if (it.moveToFirst()) it.getString(0) to (if (it.isNull(1)) null else it.getLong(1)) else null }
+            val name = info?.first ?: "document.bin"
+            val length = info?.second
+            if (length != null && length > 0) {
+                require(length <= c.limit)
+                // Large files get a single bounded allocation, avoiding a second full-size copy.
+                val bytes = ByteArray(length.toInt())
+                java.io.DataInputStream(requireNotNull(resolver.openInputStream(uri))).use { input ->
+                    input.readFully(bytes)
+                    require(input.read() == -1)
+                }
+                return@prepare name to bytes
+            }
             val output = ByteArrayOutputStream()
             requireNotNull(resolver.openInputStream(uri)).use { input ->
                 val buffer = ByteArray(16384)
@@ -131,8 +144,13 @@ fun SessionTools(c: Collaboration, renderer: SurfaceViewRenderer? = null) {
             )
             else -> {
                 LinearProgressIndicator(progress = { t.offset.toFloat() / t.size }, modifier = Modifier.fillMaxWidth())
+                if (c.extended && t.stage == Stage.SEND && t.offset < t.size) {
+                    TextButton({ c.hold(!c.held) }) {
+                        Text(if (c.held) "Продолжить передачу" else "Приостановить передачу")
+                    }
+                } else if (c.held) Text("Отправитель приостановил передачу")
                 TextButton({ c.cancelTransfer() }) {
-                    Text((if (t.stage == Stage.WAIT) "Ждём согласия" else "Передача ${100 * t.offset / t.size}%") + " · Отменить")
+                    Text((if (t.stage == Stage.WAIT) "Ждём согласия" else "Передача ${100L * t.offset / t.size}%") + " · Отменить")
                 }
             }
         }

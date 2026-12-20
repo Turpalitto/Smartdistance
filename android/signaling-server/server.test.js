@@ -81,3 +81,31 @@ test("voice needs both peers to opt in", {timeout:3000}, async t => {
     assert.equal((await b.read()).type,"bye");
   }
 });
+
+test("only owner announces AV1 and ICE renegotiates in the approved pair", {timeout:3000}, async t => {
+  const [a,b,c] = await setup(t);
+  a.send("connect",b.id,{pass:"123456"});
+  await b.read();
+  a.send("accepted",b.id,{av1:true});
+  b.send("accepted",a.id,{av1:true});
+  assert.equal((await a.read()).av1,true);
+  for (const sdp of ["initial","ice-restart"]) {
+    c.send("offer",b.id,{sdp:"other"});
+    a.send("offer",b.id,{sdp});
+    assert.deepEqual(await b.read(),{type:"offer",from:a.id,sdp});
+    b.send("answer",a.id,{sdp});
+    assert.deepEqual(await a.read(),{type:"answer",from:b.id,sdp});
+  }
+});
+
+test("capacity rejects excess sockets without disrupting active clients", {timeout:3000}, async t => {
+  const server = createServer({port:0,capacity:2});
+  await once(server,"listening");
+  const connect = () => new WebSocket("ws://127.0.0.1:" + server.address().port);
+  t.after(() => { for (const ws of server.clients) ws.terminate(); server.close(); });
+  const a=connect(), b=connect();
+  await Promise.all([once(a,"open"),once(b,"open")]);
+  assert.equal((await once(connect(),"close"))[0],1013);
+  a.send('{"type":"register"}');
+  assert.equal(JSON.parse((await once(a,"message"))[0]).type,"registered");
+});

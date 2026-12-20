@@ -265,7 +265,7 @@ class HostService : Service() {
         val t = factory.createVideoTrack("screen0", src).also { track = it }
         rtc.addVideoTrack(t)
 
-        p.via.send(Sig("accepted", to = p.from, voice = voice))
+        p.via.send(Sig("accepted", to = p.from, voice = voice, av1 = Rtc.av1Encoder))
         ui.update { it.copy(ticket = null, requestFrom = null, streamingWith = p.name, notice = null) }
         updateNotification()
 
@@ -312,13 +312,14 @@ class HostService : Service() {
                 if (session !== owner) return@launch
                 when (state) {
                     PeerConnection.PeerConnectionState.CONNECTED -> dropJob?.cancel()
-                    PeerConnection.PeerConnectionState.DISCONNECTED -> {
+                    PeerConnection.PeerConnectionState.DISCONNECTED,
+                    PeerConnection.PeerConnectionState.FAILED -> {
+                        if (dropJob?.isActive == true) return@launch
                         ui.value.tools?.microphone(false)
                         revokeInput()
                         dropJob?.cancel()
-                        dropJob = scope.launch { delay(8_000); endSession("Связь потеряна") }
+                        dropJob = scope.launch { delay(12_000); if (session === owner) endSession("Связь потеряна") }
                     }
-                    PeerConnection.PeerConnectionState.FAILED,
                     PeerConnection.PeerConnectionState.CLOSED -> endSession("Соединение закрыто")
                     else -> Unit
                 }
@@ -333,6 +334,7 @@ class HostService : Service() {
                 val caps = mutableListOf("access-v1")
                 if (!assist) {
                     caps.add("share-v1")
+                    if (com.remotedroid.core.canExtendFiles()) caps.add("files-32")
                     val tools = rtc.collaboration(video = { show ->
                         session === owner && track?.setEnabled(show) == true
                     }) { updateNotification() }
@@ -357,7 +359,7 @@ class HostService : Service() {
                 val rtc = peer ?: return@launch
                 when (msg) {
                     is com.remotedroid.core.Share -> if (msg.op == "ready" && msg.id == "v1")
-                        ui.value.tools?.enable() else ui.value.tools?.receive(msg)
+                        ui.value.tools?.enable(msg.n == 32 && com.remotedroid.core.canExtendFiles()) else ui.value.tools?.receive(msg)
                     is Quality -> if (msg.kbps in 300..12000 && msg.fps in 10..60 && msg.scale in 1f..3f) rtc.applyQuality(msg)
                     is Ping -> rtc.send(Pong(msg.ts))
                     else -> {

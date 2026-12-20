@@ -56,6 +56,20 @@ object Rtc {
             .createPeerConnectionFactory()
     }
 
+    // Inspect the actual WebRTC factory instead of relying on the Android version alone.
+    val av1Encoder by lazy {
+        android.os.Build.VERSION.SDK_INT >= 29 && runCatching {
+            org.webrtc.HardwareVideoEncoderFactory(eglBase.eglBaseContext, true, true)
+                .supportedCodecs.any { it.name.equals("AV1", true) }
+        }.getOrDefault(false)
+    }
+    val av1Decoder by lazy {
+        android.os.Build.VERSION.SDK_INT >= 29 && runCatching {
+            org.webrtc.HardwareVideoDecoderFactory(eglBase.eglBaseContext)
+                .supportedCodecs.any { it.name.equals("AV1", true) }
+        }.getOrDefault(false)
+    }
+
     fun iceServers() = RelayAccess.servers()
 }
 
@@ -90,7 +104,9 @@ internal class VideoMeter(private val sending: Boolean) {
             else -> ""
         }
         val rtt = (link["currentRoundTripTime"] as? Number)?.toDouble()
+        val codec = (data["codecId"] as? String)?.let(records::get)?.members?.get("mimeType") as? String
         val base = LinkStats(
+            codec = codec?.substringAfter('/')?.take(16).orEmpty(),
             rttMs = if (rtt != null && rtt.isFinite() && rtt >= 0) (rtt * 1000).roundToInt().coerceAtLeast(1) else 0,
             fps = (data["framesPerSecond"] as? Number)?.toInt() ?: 0,
             route = route,
@@ -164,7 +180,18 @@ class RtcPeer(
     private val pc: PeerConnection
     private var audioSource: org.webrtc.AudioSource? = null
     private var audio: org.webrtc.AudioTrack? = null
-    private var closed = false
+    @Volatile private var closed = false
+    private val sdpLock = Any()
+    private val localIce = mutableListOf<Sig>()
+    private var holdingIce = true
+
+    private fun publishSdp(description: Sig) = synchronized(sdpLock) {
+        if (closed) return@synchronized
+        signaling.send(description)
+        localIce.forEach(signaling::send)
+        localIce.clear()
+        holdingIce = false
+    }
 
     fun microphone(enabled: Boolean): Boolean {
         val track = audio ?: return false
@@ -206,20 +233,26 @@ class RtcPeer(
     }
 
     /** Только Controller. */
-    suspend fun startOffer() {
+    suspend fun startOffer(senderAv1: Boolean) {
         input = pc.createDataChannel("input", DataChannel.Init().apply { ordered = true }).also(::attach)
         pointer = pc.createDataChannel("pointer", DataChannel.Init().apply { ordered = false; maxRetransmits = 0 }).also(::attach)
         val tr = pc.addTransceiver(
             MediaStreamTrack.MediaType.MEDIA_TYPE_VIDEO,
             RtpTransceiver.RtpTransceiverInit(RtpTransceiver.RtpTransceiverDirection.RECV_ONLY),
         )
-        preferH264(tr)
+        preferVideo(tr, senderAv1 && Rtc.av1Decoder)
         val offer = pc.offer()
         pc.setLocal(offer)
-        signaling.send(Sig("offer", to = remoteId, sdp = offer.description))
+        publishSdp(Sig("offer", to = remoteId, sdp = offer.description))
     }
 
-    fun onSignal(sig: Sig) { sigQueue.trySend(sig) }
+    fun onSignal(sig: Sig) {
+        if (sig.type in setOf("offer", "answer", "ice")) sigQueue.trySend(sig)
+    }
+
+    fun recoverRoute() {
+        if (!isHost && !closed) sigQueue.trySend(Sig("local-restart"))
+    }
 
     /** fast=true → канал `pointer` (MOVE), иначе надёжный `input`. */
     fun send(msg: Msg, fast: Boolean = false) {
@@ -277,13 +310,25 @@ class RtcPeer(
     // ───────── внутреннее ─────────
 
     private suspend fun handle(s: Sig) {
+        if (closed) return
         when (s.type) {
+            "local-restart" -> {
+                if (isHost || !remoteSet || pc.signalingState() != PeerConnection.SignalingState.STABLE ||
+                    pc.connectionState() == PeerConnection.PeerConnectionState.CONNECTED) return
+                synchronized(sdpLock) { holdingIce = true }
+                remoteSet = false
+                pc.restartIce()
+                val offer = pc.offer()
+                pc.setLocal(offer)
+                publishSdp(Sig("offer", to = remoteId, sdp = offer.description))
+            }
             "offer" -> {
+                synchronized(sdpLock) { holdingIce = true }
                 pc.setRemote(SessionDescription(SessionDescription.Type.OFFER, s.sdp))
                 flushIce()
                 val answer = pc.answer()
                 pc.setLocal(answer)
-                signaling.send(Sig("answer", to = remoteId, sdp = answer.description))
+                publishSdp(Sig("answer", to = remoteId, sdp = answer.description))
             }
             "answer" -> {
                 pc.setRemote(SessionDescription(SessionDescription.Type.ANSWER, s.sdp))
@@ -291,7 +336,7 @@ class RtcPeer(
             }
             "ice" -> {
                 val c = IceCandidate(s.mid, s.idx ?: 0, s.cand)
-                if (remoteSet) pc.addIceCandidate(c) else pendingIce += c
+                if (remoteSet) pc.addIceCandidate(c) else if (pendingIce.size < 128) pendingIce += c
             }
         }
     }
@@ -302,10 +347,10 @@ class RtcPeer(
         pendingIce.clear()
     }
 
-    private fun preferH264(t: RtpTransceiver) {
+    private fun preferVideo(t: RtpTransceiver, av1: Boolean) {
         runCatching {
             val codecs = factory.getRtpReceiverCapabilities(MediaStreamTrack.MediaType.MEDIA_TYPE_VIDEO).codecs
-            t.setCodecPreferences(codecs.sortedBy { if (it.name.equals("H264", true)) 0 else 1 })
+            t.setCodecPreferences(codecs.sortedBy { codecRank(it.name, av1) })
         }
     }
 
@@ -325,7 +370,12 @@ class RtcPeer(
 
     private fun observer() = object : PeerConnection.Observer {
         override fun onIceCandidate(c: IceCandidate) {
-            signaling.send(Sig("ice", to = remoteId, mid = c.sdpMid, idx = c.sdpMLineIndex, cand = c.sdp))
+            val message = Sig("ice", to = remoteId, mid = c.sdpMid, idx = c.sdpMLineIndex, cand = c.sdp)
+            synchronized(sdpLock) {
+                if (closed) return
+                if (!holdingIce) signaling.send(message)
+                else if (localIce.size < 128) localIce.add(message)
+            }
         }
         override fun onConnectionChange(s: PeerConnection.PeerConnectionState) = listener.onConnection(s)
         override fun onDataChannel(dc: DataChannel) {

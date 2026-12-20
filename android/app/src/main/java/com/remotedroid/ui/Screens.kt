@@ -205,7 +205,7 @@ private fun HostTab(host: HostUi, a11y: Boolean, a: HomeActions) {
                             androidx.compose.material3.LinearProgressIndicator(progress = { host.access.seconds / 60f }, modifier = Modifier.fillMaxWidth())
                             OutlinedButton(a.revoke) { Text("Оставить только просмотр") }
                         }
-                        Text("${host.stats.rttMs} мс · ${host.stats.fps} fps · ${host.stats.kbps / 1000f} Мбит · ${host.stats.route}")
+                        Text("${host.stats.rttMs} мс · ${host.stats.fps} fps · ${host.stats.kbps / 1000f} Мбит · ${host.stats.codec} ${host.stats.route}")
                         Button(a.endSession) { Text("Отключить немедленно") }
                     }
                 }

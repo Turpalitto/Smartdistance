@@ -197,7 +197,7 @@ export function useRelay(notify: (s: string) => void) {
     try {
       picking.current = true;
       const s = await navigator.mediaDevices.getDisplayMedia({
-        video: { frameRate: 30 },
+        video: { frameRate: { ideal: 60, max: 60 } },
         audio: false,
       });
       if (!c || conn.current !== c) {
@@ -229,6 +229,22 @@ export function useRelay(notify: (s: string) => void) {
     const call = peer.current?.call(c.peer, filtered);
     if (!call) return false;
     media.current = call;
+    const pc = call.peerConnection;
+    const tune = async () => {
+      if (pc.connectionState !== "connected" || media.current !== call) return;
+      const sender = pc.getSenders().find(s => s.track?.kind === "video");
+      if (!sender?.track) return;
+      const settings = sender.track.getSettings();
+      const pixels = (settings.width || 1280) * (settings.height || 720);
+      const params = sender.getParameters();
+      if (params.encodings.length !== 1) return;
+      params.degradationPreference = "maintain-resolution";
+      params.encodings[0].maxBitrate = Math.round(Math.max(550000, Math.min(3500000, pixels * 1.25)));
+      await sender.setParameters(params);
+    };
+    pc.addEventListener("connectionstatechange", () => {
+      void tune().catch(() => { /* preserve browser defaults if unsupported */ });
+    });
     const closed = () => { if (media.current === call) stopShare(); };
     call.on("close", closed);
     call.on("error", closed);

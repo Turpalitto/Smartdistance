@@ -10,7 +10,7 @@ class CollaborationTest {
     private val toA = ArrayDeque<Share>()
     private val a = Collaboration(false, { error("mic disabled") }, {}, { toB.add(it) }, Dispatchers.Unconfined)
     private val b = Collaboration(false, { false }, {}, { toA.add(it) }, Dispatchers.Unconfined)
-    init { a.enable(); b.enable() }
+    init { a.enable(true); b.enable(true) }
 
     private fun deliver(queue: ArrayDeque<Share>, receiver: Collaboration) {
         while (queue.isNotEmpty()) {
@@ -90,7 +90,7 @@ class CollaborationTest {
         drain()
         assertNull(a.transfer)
         assertNull(b.transfer)
-        a.receive(Share("offer","1".repeat(36),FILE_LIMIT+1))
+        a.receive(Share("offer","1".repeat(36),EXTENDED_LIMIT+1))
         assertNull(a.transfer)
         a.close()
         a.enable()
@@ -127,5 +127,34 @@ class CollaborationTest {
         assertTrue(visible)
         session.close()
         assertFalse(session.pause(true))
+    }
+
+    @Test fun pausedTransferResumesAtLastWindowWithoutReplayingBytes() {
+        val bytes = ByteArray(FILE_LIMIT + 17) { (it % 251).toByte() }
+        a.offer("large", bytes)
+        drain()
+        val id = b.transfer!!.id
+        b.accept(id)
+        deliver(toA, a)
+        a.hold(true)
+        drain()
+        val offset = a.transfer!!.offset
+        assertTrue(offset in 1 until bytes.size)
+        assertTrue(b.held)
+        assertEquals(offset, b.transfer!!.offset)
+        a.hold(false)
+        assertEquals(offset, toB.first { it.op == "part" }.n)
+        drain()
+        assertArrayEquals(bytes, b.content(id))
+        assertFalse(b.held)
+        b.close()
+    }
+
+    @Test fun oldPeerKeepsEightMiBLimit() {
+        val legacy = Collaboration(false, { false }, {}, {}, Dispatchers.Unconfined)
+        legacy.enable()
+        legacy.receive(Share("offer","1".repeat(36), FILE_LIMIT+1))
+        assertNull(legacy.transfer)
+        legacy.close()
     }
 }

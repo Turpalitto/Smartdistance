@@ -17,6 +17,8 @@ data class Transfer(val id: String, val name: String, val size: Int, val board: 
 data class Line(val points: List<Int>, val mine: Boolean)
 
 const val FILE_LIMIT = 8 * 1024 * 1024
+const val EXTENDED_LIMIT = 32 * 1024 * 1024
+internal fun canExtendFiles() = Runtime.getRuntime().maxMemory() >= 256L * 1024 * 1024
 private const val CHUNK = 4096
 private const val WINDOW = 8 * CHUNK
 
@@ -58,7 +60,23 @@ class Collaboration(
         changed()
         return true
     }
-    fun enable() { if (!closed) enabled = true }
+    var extended by mutableStateOf(false)
+        private set
+    val limit get() = if (extended) EXTENDED_LIMIT else FILE_LIMIT
+    var held by mutableStateOf(false)
+        private set
+    fun enable(large: Boolean = false) {
+        if (closed || enabled) return
+        extended = large
+        enabled = true
+    }
+    fun hold(value: Boolean) {
+        val t = transfer ?: return
+        if (!extended || held == value || t.stage != Stage.SEND || t.offset == t.size) return
+        held = value
+        send(Share(if (held) "hold" else "resume", t.id))
+        if (held) deadline() else pump(t)
+    }
     fun microphone(on: Boolean) {
         if (closed || !voice) return
         mic = setMic(on)
@@ -74,7 +92,7 @@ class Collaboration(
     }
     private fun deadline() {
         timer?.cancel()
-        timer = scope.launch { delay(60000); cancelTransfer("Время ожидания истекло") }
+        timer = scope.launch { delay(if (held) 300000L else 60000L); cancelTransfer("Время ожидания истекло") }
     }
     private fun clear(text: String) {
         timer?.cancel()
@@ -84,6 +102,7 @@ class Collaboration(
         lines.clear()
         bytes = null
         digest.reset()
+        held = false
         acknowledged = 0
         notice = text
     }
@@ -95,7 +114,7 @@ class Collaboration(
         .trim(' ', '.').take(100).ifBlank { "document.bin" }
 
     fun offer(name: String, content: ByteArray, board: Boolean = false) {
-        if (!enabled || transfer != null || content.size !in 1..FILE_LIMIT) return
+        if (!enabled || transfer != null || content.size !in 1..(if (board) FILE_LIMIT else limit)) return
         val id = UUID.randomUUID().toString()
         bytes = content
         notice = ""
@@ -132,7 +151,7 @@ class Collaboration(
         if (!enabled || m.id.length != 36 || m.data.length > 5600) return
         val t = transfer
         if (m.op == "offer" || m.op == "frame") {
-            if (t != null || m.n !in 1..FILE_LIMIT || m.data.length > 100) {
+            if (t != null || m.n !in 1..(if (m.op == "frame") FILE_LIMIT else limit) || m.data.length > 100) {
                 send(Share("cancel", m.id))
                 return
             }
@@ -152,7 +171,7 @@ class Collaboration(
             Stage.SEND -> when {
                 m.op == "ack" && m.n > acknowledged && m.n <= t.offset && t.offset < t.size -> {
                     acknowledged = m.n
-                    pump(t)
+                    if (!held) pump(t)
                 }
                 m.op == "done" && t.offset == t.size -> {
                     timer?.cancel()
@@ -160,6 +179,11 @@ class Collaboration(
                 }
             }
             Stage.RECEIVE -> {
+                if (extended && (m.op == "hold" || m.op == "resume")) {
+                    held = m.op == "hold"
+                    deadline()
+                    return
+                }
                 fun bad() = cancelTransfer("Ошибка проверки данных")
                 if (m.n != t.offset) return bad()
                 if (m.op == "end") {

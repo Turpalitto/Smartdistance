@@ -56,6 +56,7 @@ data class Sig(
     val cand: String? = null,
     val reason: String? = null,
     val voice: Boolean = false,
+    val av1: Boolean = false,
 )
 
 interface Signaling {
