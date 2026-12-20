@@ -45,6 +45,8 @@ private fun Collaboration.prepare(board: Boolean, load: () -> Pair<String, ByteA
 fun SessionTools(c: Collaboration, renderer: SurfaceViewRenderer? = null) {
     val resolver = LocalContext.current.contentResolver
     val t = c.transfer
+    val pipe = c.bulk?.takeIf { c.streaming && c.enabled }
+    val streaming = pipe?.state?.collectAsState()?.value
     var waiting by remember(c) { mutableStateOf(false) }
     val uiScope = rememberCoroutineScope()
     var saving by rememberSaveable { mutableStateOf<String?>(null) }
@@ -99,8 +101,8 @@ fun SessionTools(c: Collaboration, renderer: SurfaceViewRenderer? = null) {
             if (c.voice) TextButton({ c.microphone(!c.mic) }) {
                 Text(if (c.mic) "Выключить микрофон" else "Включить микрофон")
             }
-            if (c.enabled && t == null) {
-                TextButton({ if (c.pause(true)) pick.launch(arrayOf("*/*")) }) { Text("Файл") }
+            if (c.enabled && t == null && (streaming == null || streaming.phase == BulkPhase.IDLE)) {
+                if (pipe == null) TextButton({ if (c.pause(true)) pick.launch(arrayOf("*/*")) }) { Text("Файл") }
                 if (renderer != null) TextButton({
                     waiting = true
                     uiScope.launch {
@@ -123,6 +125,8 @@ fun SessionTools(c: Collaboration, renderer: SurfaceViewRenderer? = null) {
                 }, enabled = !waiting) { Text("Стоп-кадр") }
             }
         }
+        if (pipe != null && streaming != null && (t == null || streaming.phase != BulkPhase.IDLE))
+            BulkPanel(c, pipe, streaming)
         if (c.notice.isNotBlank()) Text(c.notice, style = MaterialTheme.typography.bodySmall)
         if (t != null) when (t.stage) {
             Stage.BOARD -> Board(c, t)
@@ -207,6 +211,70 @@ private fun Board(c: Collaboration, t: Transfer) {
             Row {
                 TextButton({ c.undo() }) { Text("Отменить штрих", color = Color.White) }
                 Button({ c.cancelTransfer() }) { Text("Закрыть для обоих") }
+            }
+        }
+    }
+}
+
+@Composable
+private fun BulkPanel(c: Collaboration, pipe: BulkPipe, state: BulkState) {
+    val resolver = LocalContext.current.contentResolver
+    var accepting by rememberSaveable { mutableStateOf<String?>(null) }
+    val choose = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
+        if (uri != null && uri.scheme == "content") c.scope.launch {
+            c.notice = ""
+            try {
+                val (name, size) = withContext(Dispatchers.IO) {
+                    requireNotNull(resolver.query(uri, arrayOf(OpenableColumns.DISPLAY_NAME, OpenableColumns.SIZE),
+                        null, null, null)).use {
+                        require(it.moveToFirst() && !it.isNull(1))
+                        (it.getString(0) ?: "file.bin") to it.getLong(1)
+                    }
+                }
+                if (size !in 1..BULK_MAX) c.notice = "Выберите файл от 1 байта до 16 ГиБ"
+                else pipe.offer(name, size) { requireNotNull(resolver.openInputStream(uri)) }
+            } catch (_: Exception) { c.notice = "Не удалось узнать размер. Выберите локальный файл." }
+        }
+    }
+    val save = rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument("application/octet-stream")) { uri ->
+        val id = accepting
+        accepting = null
+        if (id == state.id.toString() && state.phase == BulkPhase.ASK) {
+            if (uri != null && uri.scheme == "content")
+                pipe.accept(state.id) { requireNotNull(resolver.openOutputStream(uri, "w")) }
+            else pipe.cancel(state.id)
+        }
+    }
+    val formatted = android.text.format.Formatter.formatFileSize(LocalContext.current, state.size)
+    when (state.phase) {
+        BulkPhase.IDLE -> {
+            OutlinedButton({ if (c.pause(true)) choose.launch(arrayOf("*/*")) }) { Text("Отправить файл · до 16 ГиБ") }
+            if (state.notice.isNotEmpty()) Text(state.notice)
+        }
+        BulkPhase.ASK -> AlertDialog(
+            onDismissRequest = { pipe.cancel(state.id) },
+            title = { Text("Принять файл?") },
+            text = { Text("${state.name} · $formatted\nЗапись сразу в выбранный документ. Дождитесь проверки SHA-256. При обрыве удалите неполный файл.") },
+            confirmButton = { TextButton({
+                if (c.pause(true)) { accepting = state.id.toString(); save.launch(state.name) }
+            }, enabled = accepting == null) { Text("Выбрать место") } },
+            dismissButton = { TextButton({ pipe.cancel(state.id) }) { Text("Отклонить") } }
+        )
+        else -> {
+            val label = when {
+                state.held -> "Пауза"
+                state.phase == BulkPhase.WAIT -> "Ждём согласия"
+                state.phase == BulkPhase.VERIFY -> "Проверка SHA-256"
+                state.phase == BulkPhase.SEND -> "Отправка"
+                else -> "Получение"
+            }
+            Text("$label · ${100L * state.offset / state.size}% · $formatted")
+            LinearProgressIndicator(progress = { state.offset.toFloat() / state.size }, modifier = Modifier.fillMaxWidth())
+            Row {
+                if (state.phase == BulkPhase.SEND) TextButton({ pipe.pause(state.id, !state.held) }) {
+                    Text(if (state.held) "Продолжить" else "Пауза")
+                }
+                TextButton({ pipe.cancel(state.id) }) { Text("Отменить") }
             }
         }
     }

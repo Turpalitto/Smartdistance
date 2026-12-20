@@ -68,6 +68,7 @@ class VideoQualityTest {
             "bytesReceived" to bytes, "packetsReceived" to received,
             "jitterBufferDelay" to delay, "jitterBufferEmittedCount" to emitted,
             "freezeCount" to freezes,
+            "totalDecodeTime" to (emitted * 0.012), "framesDecoded" to emitted,
         )
         if (lost != null) inbound["packetsLost"] = lost
         stats["screen"] = RTCStats(time, "inbound-rtp", "screen", inbound)
@@ -92,6 +93,7 @@ class VideoQualityTest {
         assertEquals(100L, stats.packets)
         assertEquals(2f, stats.lossPct, .01f)
         assertEquals(40, stats.jitterBufferMs)
+        assertEquals(12, stats.decodeMs)
         assertEquals(1, stats.freezes)
         val sent = outgoing.read(b)
         assertEquals(4000, sent.kbps)
@@ -109,5 +111,18 @@ class VideoQualityTest {
         assertEquals(25L, late.packets)
         assertNull(late.jitterBufferMs)
         assertEquals(0L, meter.read(report(14_000_000, 95_000, 250, null, ssrc = 77)).packets)
+    }
+
+    @Test fun slowDecodeReducesResolutionFirstAndKeepsSixtyFps() {
+        val policy = AutoQuality()
+        val overloaded = clean.copy(decodeMs = 19)
+        repeat(2) { assertEquals(Profile.ULTRA, policy.sample(Profile.ULTRA, overloaded)) }
+        val reduced = policy.sample(Profile.ULTRA, overloaded)
+        assertEquals(Profile.BALANCED, reduced)
+        assertEquals(60, reduced.fps)
+        assertTrue(reduced.scale > Profile.ULTRA.scale)
+        repeat(12) {
+            assertEquals(reduced, policy.sample(reduced, clean.copy(decodeMs = 15)))
+        }
     }
 }

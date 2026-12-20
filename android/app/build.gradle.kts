@@ -16,8 +16,8 @@ android {
         applicationId = "com.remotedroid"
         minSdk = 26 // continueStroke() для живых жестов требует API 26
         targetSdk = 34
-        versionCode = 4
-        versionName = "1.3.0"
+        versionCode = 5
+        versionName = "1.4.0"
         // Configure a trusted WSS endpoint at build time.
         buildConfigField("String", "SIGNALING_URL", "\"$signalUrl\"")
     }
@@ -74,4 +74,15 @@ dependencies {
     implementation("androidx.camera:camera-lifecycle:1.4.2")
     implementation("androidx.camera:camera-view:1.4.2")
 
+}
+
+// Opt-in, writes a 4 GiB temporary file. Keep the heap far smaller than the payload.
+tasks.withType<Test>().configureEach {
+    val largeTest = providers.environmentVariable("SD_LARGE_TEST").orElse("0").get()
+    inputs.property("largeStream", largeTest)
+    if (largeTest == "1") {
+        maxHeapSize = "128m"
+        outputs.cacheIf { false }
+        outputs.upToDateWhen { false }
+    }
 }

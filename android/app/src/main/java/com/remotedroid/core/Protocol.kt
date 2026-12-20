@@ -83,7 +83,7 @@ fun decodeMsg(s: String): Msg? = runCatching { ProtocolJson.decodeFromString(Msg
 /** Профили качества. */
 enum class Profile(val kbps: Int, val fps: Int, val scale: Float) {
     ULTRA(12_000, 60, 1f),
-    BALANCED(6_000, 45, 1f),
+    BALANCED(6_000, 60, 1.3333334f),
     SAVER(2_000, 30, 1.5f),
 }
 

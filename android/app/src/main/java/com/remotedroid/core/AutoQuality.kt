@@ -10,6 +10,7 @@ data class LinkStats(
     val packets: Long = 0,
     val jitterBufferMs: Int? = null,
     val freezes: Int? = null,
+    val decodeMs: Int? = null,
 )
 
 /**
@@ -38,8 +39,10 @@ class AutoQuality {
         val queue = stats.jitterBufferMs ?: 0
         val froze = (stats.freezes ?: 0) > 0
         val congested = stats.rttMs >= 220 || stats.lossPct >= 4f || queue >= 180
-        val pressure = congested || stats.rttMs >= 140 || stats.lossPct >= 2f || queue >= 100 || froze
-        val stable = stats.rttMs in 1..90 && stats.lossPct < 1f && queue < 60 && !froze
+        // The 60 fps frame budget is 16.67 ms. Only react to sustained overload.
+        val decode = stats.decodeMs ?: 0
+        val pressure = decode >= 17 || congested || stats.rttMs >= 140 || stats.lossPct >= 2f || queue >= 100 || froze
+        val stable = decode < 13 && stats.rttMs in 1..90 && stats.lossPct < 1f && queue < 60 && !froze
 
         bad = if (congested) bad + 1 else 0
         stressed = if (pressure) stressed + 1 else 0

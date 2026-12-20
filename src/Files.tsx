@@ -1,13 +1,13 @@
 import { useEffect, useRef, useState } from "react";
 import { Download, FileCheck2, Paperclip } from "lucide-react";
-import { createTransfer, type FileChannel, type FileView } from "./fileTransfer";
+import { createTransfer, MAX_BYTES, type FileChannel, type FileView } from "./fileTransfer";
 import "./files.css";
 
 const descriptions = {
-  idle: "Один файл до 32 МиБ",
+  idle: "До 16 ГиБ · свыше 32 МиБ нужен браузер с записью на диск",
   waiting: "Ждём согласия получателя",
   offer: "Вам предлагают файл",
-  preparing: "Вычисляем SHA-256",
+  preparing: "Подготовка файла",
   sending: "Отправка",
   receiving: "Получение",
   checking: "Проверка целостности",
@@ -47,7 +47,7 @@ export function Files({ channel }: { channel: FileChannel }) {
         <div>
           <strong role="status">{view.notice ?? descriptions[phase]}</strong>
           {name && <div><bdi>{name}</bdi> · {sizeLabel(size ?? 0)}</div>}
-          {phase === "offer" && <div>Принимайте файлы только от знакомых людей. Сохранение вручную.</div>}
+          {phase === "offer" && <div>Принимайте файлы только от знакомых людей. {(size ?? 0) > MAX_BYTES ? "Выберите место сохранения перед приёмом." : "Сохранение вручную."}</div>}
           {active && <div className="sd-files-bar">
             <progress aria-label={descriptions[phase]} value={progress} max={1} />
             <span>{Math.floor(progress * 100)}%</span>

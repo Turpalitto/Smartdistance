@@ -54,7 +54,7 @@ def percentiles(values):
             for p in (50, 95, 99, 100)}
 
 
-def measure(browser, size, seconds):
+def measure(browser, size, seconds, fps, paced):
     with ExitStack() as stack:
         host, viewer = [browser.new_page(viewport={"width": 1280, "height": 900})
                         for _ in range(2)]
@@ -66,7 +66,7 @@ def measure(browser, size, seconds):
             page.add_init_script(path=PROBE)
             page.goto("http://127.0.0.1:5173/")
             page.get_by_text("Ваш ID · В сети").wait_for()
-        host.evaluate("size => perfProbe.generate(size)", size)
+        host.evaluate("size => perfProbe.generate(size)", [*size, fps, paced])
         viewer.get_by_label("ID устройства", exact=True).fill(host.locator(".number").inner_text())
         click(viewer, "Подключиться")
         click(host, "Разрешить")
@@ -110,6 +110,10 @@ def measure(browser, size, seconds):
         if stats_sec <= 0 or last["frames"] <= first["frames"]:
             raise RuntimeError("No new decoded video frames")
         return {
+            "clock": "vsync" if paced else "timer",
+            "unique_per_second": [sum(start+1000*i <= t < start+1000*(i+1) for t in observed.values())
+                                  for i in range(math.floor(elapsed))],
+            "requested_fps": fps, "source_fps": round(len(sent) / elapsed, 2),
             "source": size, "callbacks_by_size": dict(sizes),
             "codec": last.get("codec"), "seconds": round(elapsed, 2),
             "first_video_ms": round(frames[0][1] - source["start"], 2),
@@ -133,6 +137,8 @@ def measure(browser, size, seconds):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--seconds", type=int, default=15, choices=range(3, 601), metavar="3..600")
+    parser.add_argument("--vsync", action="store_true", help="Produce one frame per browser refresh")
+    parser.add_argument("--fps", type=int, choices=(30,60),default=30)
     parser.add_argument("--runs", type=int, default=1, choices=range(1, 21), metavar="1..20")
     parser.add_argument("--heights", type=int, nargs="+", choices=(360, 720, 1080), default=[720, 1080])
     args = parser.parse_args()
@@ -154,7 +160,7 @@ def main():
         stack.callback(browser.close)
         for run in range(1, args.runs + 1):
             for height in args.heights:
-                result = measure(browser, [height * 16 // 9, height], args.seconds)
+                result = measure(browser, [height * 16 // 9, height], args.seconds, args.fps, args.vsync)
                 print(json.dumps({"chromium": browser.version, "run": run, **result}), flush=True)
 
 

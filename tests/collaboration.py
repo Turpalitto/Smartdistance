@@ -113,6 +113,37 @@ with sync_playwright() as pw:
         host.get_by_role("link", name="Скачать файл").click()
     assert Path(info.value.path()).read_bytes() == payload
     print("File bytes verified",len(payload))
+    if os.getenv("SD_STREAM_TEST") == "1":
+        click(host, "Убрать файл")
+        host.set_default_timeout(120000)
+        # Exercise the real WritableFileStream API via origin-private storage.
+        # Only the OS picker itself is replaced for unattended runs.
+        host.evaluate("""async () => {
+          const root=await navigator.storage.getDirectory();
+          window.saved = await root.getFileHandle('stream.bin', {create:true});
+          window.showSaveFilePicker = async () => window.saved;
+        }""")
+        viewer.evaluate("""() => {
+          const data = new DataTransfer();
+          const block = new Uint8Array(1024*1024);
+          for (let i=0; i<block.length; i++) block[i]=i%251;
+          data.items.add(new File([...Array(40).fill(block), new Uint8Array([5,6,7])], 'stream.bin'));
+          const input=document.querySelector('input[type=file]');
+          input.files=data.files;
+          input.dispatchEvent(new Event('change', {bubbles:true}));
+        }""")
+        click(host,"Принять файл")
+        host.get_by_text("Файл сохранён · SHA-256 совпал").wait_for()
+        assert host.evaluate("""async () => {
+          const f=await saved.getFile();
+          if(f.size!==40*1024*1024+3) return false;
+          for(let i=0;i<40;i++) {
+            const b=new Uint8Array(await f.slice(i*1048576,(i+1)*1048576).arrayBuffer());
+            if(!b.every((v,n)=>v===n%251)) return false;
+          }
+          return String(new Uint8Array(await f.slice(-3).arrayBuffer()))==='5,6,7';
+        }""")
+        print("WebRTC disk stream verified 41943043 bytes")
     click(host,"Пауза")
     viewer.locator(".ink-owner path").first.wait_for(state="detached")
     assert viewer.evaluate("mics[0].enabled")

@@ -115,7 +115,14 @@ export function useRelay(notify: (s: string) => void) {
           return;
         }
         media.current = m;
-        m.on("stream", (s) => { if (media.current === m) setStream(s); });
+        m.on("stream", (s) => {
+          if (media.current !== m) return;
+          for (const receiver of m.peerConnection.getReceivers()) {
+            if (receiver.track.kind !== "video" || !("jitterBufferTarget" in receiver)) continue;
+            try { receiver.jitterBufferTarget = 0; } catch { /* browser controls playout */ }
+          }
+          setStream(s);
+        });
         m.on("close", () => {
           if (media.current !== m) return;
           media.current = null;

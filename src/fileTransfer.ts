@@ -1,3 +1,16 @@
+import { sha256 } from "@noble/hashes/sha2.js";
+import { bytesToHex } from "@noble/hashes/utils.js";
+
+export const STREAM_LIMIT = 16 * 1024 ** 3;
+type Sink = Pick<FileSystemWritableFileStream, "write" | "abort" | "close">;
+type SelectSink = (name: string) => Promise<Sink>;
+export const chooseSink: SelectSink = async name => {
+  const api = window as Window & {showSaveFilePicker?: (opts: {suggestedName: string}) => Promise<FileSystemFileHandle>};
+  if (!api.showSaveFilePicker) throw Error("unsupported");
+  const handle = await api.showSaveFilePicker({suggestedName: name});
+  return handle.createWritable();
+};
+
 /** A single consensual transfer over the existing ordered, reliable data channel. */
 export type FileChannel = {
   send: (frame: string) => void;
@@ -21,6 +34,12 @@ type Job = Info & {
   cursor: number;
   acknowledged: number;
   hash?: string;
+  sink?: Sink;
+  hasher?: ReturnType<typeof sha256.create>;
+  writing?: Promise<void>;
+  busy?: boolean;
+  blockStart?: number;
+  reportedAt?: number;
   url?: string;
 };
 
@@ -44,7 +63,7 @@ async function digest(bytes: Uint8Array<ArrayBuffer>) {
   return Array.from(new Uint8Array(sha), n => n.toString(16).padStart(2, "0")).join("");
 }
 
-export function createTransfer(channel: FileChannel, update: (view: FileView) => void) {
+export function createTransfer(channel: FileChannel, update: (view: FileView) => void, select: SelectSink = chooseSink) {
   let job: Job | undefined;
   let timeout: ReturnType<typeof setTimeout> | undefined;
   let retry: ReturnType<typeof setTimeout> | undefined;
@@ -52,7 +71,12 @@ export function createTransfer(channel: FileChannel, update: (view: FileView) =>
 
   function report(j: Job) {
     const { phase, name, size, url } = j;
-    const complete = phase === "sending" ? j.acknowledged : j.cursor;
+    if (phase === "sending" || phase === "receiving") {
+      const now = performance.now();
+      if (j.reportedAt && now - j.reportedAt < 100) return;
+      j.reportedAt = now;
+    }
+    const complete = phase === "sending" || j.sink ? j.acknowledged : j.cursor;
     update({id: j.id, phase, name, size, url, progress: size ? complete / size : 0});
   }
 
@@ -65,6 +89,8 @@ export function createTransfer(channel: FileChannel, update: (view: FileView) =>
     job = undefined;
     clearTimeout(timeout);
     clearTimeout(retry);
+    if (old?.sink) void old.sink.abort().catch(() => {});
+    old?.hasher?.destroy();
     if (old?.url) URL.revokeObjectURL(old.url);
     if (!closed) update({phase: "idle", notice});
     if (notify && old && old.phase !== "ready") {
@@ -80,33 +106,42 @@ export function createTransfer(channel: FileChannel, update: (view: FileView) =>
   function offer(file: File) {
     if (closed || job) return;
     if (!crypto.subtle) return reset("Для проверки файла нужен HTTPS");
-    if (file.size > MAX_BYTES) return reset("Файл больше 32 МиБ");
+    if (file.size > STREAM_LIMIT) return reset("Файл больше 16 ГиБ");
     const name = safeName(file.name);
     if (name.length > 255) return reset("Сократите имя файла до 255 символов");
     const id = crypto.randomUUID();
     job = {id, name, size: file.size, file, phase: "waiting", cursor: 0, acknowledged: 0};
     report(job);
     touch();
-    try { send(id, "offer", {name, size: file.size}); }
+    try { send(id, "offer", {name, size: file.size, stream: file.size > MAX_BYTES}); }
     catch { reset("Не удалось предложить файл"); }
   }
 
-  function accept(id: string | undefined) {
+  async function accept(id: string | undefined) {
     const j = job;
     if (!j || j.id !== id || j.phase !== "offer") return;
     try {
-      j.data = new Uint8Array(j.size);
+      if (j.size > MAX_BYTES) {
+        j.phase = "preparing";
+        report(j);
+        const sink = await select(j.name);
+        if (job !== j) { await sink.abort(); return; }
+        j.sink = sink;
+        j.hasher = sha256.create();
+        j.writing = Promise.resolve();
+      } else j.data = new Uint8Array(j.size);
       j.phase = "receiving";
       report(j);
       touch();
       send(j.id, "accept");
-    } catch { reset("Не удалось начать приём", true); }
+    } catch { if (job === j) reset("Для больших файлов выберите место сохранения в поддерживаемом браузере", true); }
   }
 
   // Cap both the local queue and unacknowledged data. ACKs resume the pump.
-  function pump(j: Job) {
+  async function pump(j: Job) {
     clearTimeout(retry);
-    if (job !== j || j.phase !== "sending" || !j.data) return;
+    if (job !== j || j.phase !== "sending" || j.busy) return;
+    j.busy = true;
     try {
       while (j.cursor < j.size) {
         if (j.cursor - j.acknowledged >= WINDOW_BYTES) return;
@@ -115,16 +150,28 @@ export function createTransfer(channel: FileChannel, update: (view: FileView) =>
           return;
         }
         const offset = j.cursor;
-        const part = j.data.subarray(offset, offset + CHUNK);
+        if (j.file && (!j.data || offset >= (j.blockStart ?? 0) + j.data.length)) {
+          const end = Math.min(offset + WINDOW_BYTES, j.size);
+          const data = new Uint8Array(await j.file.slice(offset, end).arrayBuffer());
+          if (job !== j) return;
+          if (data.length !== end - offset) throw Error("short read");
+          j.blockStart = offset;
+          j.data = data;
+          j.hasher!.update(data);
+        }
+        const start = offset - (j.blockStart ?? 0);
+        const part = j.data!.subarray(start, start + CHUNK);
         j.cursor += part.length;
-        send(j.id, "part", {offset, bytes: btoa(String.fromCharCode(...part))});
+        send(j.id, "part", {offset, bytes: (part as Uint8Array & {toBase64?: () => string}).toBase64?.() ?? btoa(String.fromCharCode(...part))});
         if (job !== j || j.phase !== "sending") return;
       }
       j.phase = "checking";
       j.data = undefined;
       report(j);
+      if (j.hasher) j.hash = bytesToHex(j.hasher.digest());
       send(j.id, "finish", {hash: j.hash});
-    } catch { reset("Передача прервана", true); }
+    } catch { if (job === j) reset("Передача прервана", true); }
+    finally { j.busy = false; }
   }
 
   async function prepare(j: Job) {
@@ -132,6 +179,12 @@ export function createTransfer(channel: FileChannel, update: (view: FileView) =>
     report(j);
     touch();
     try {
+      if (j.size > MAX_BYTES) {
+        j.hasher = sha256.create();
+        j.phase = "sending";
+        report(j);
+        return void pump(j);
+      }
       // Read once, and hash exactly the bytes that will be sent.
       const bytes = new Uint8Array(await j.file!.arrayBuffer());
       if (job !== j) return;
@@ -151,6 +204,17 @@ export function createTransfer(channel: FileChannel, update: (view: FileView) =>
     j.phase = "checking";
     report(j);
     try {
+      if (j.sink) {
+        await j.writing;
+        if (job !== j) return;
+        const hash = bytesToHex(j.hasher!.digest());
+        if (hash !== expected) return reset("Контрольная сумма не совпала. Запись отменена", true);
+        await j.sink.close();
+        j.sink = undefined;
+        if (job !== j) return;
+        send(j.id, "done", {hash});
+        return reset("Файл сохранён · SHA-256 совпал");
+      }
       const hash = await digest(j.data!);
       if (job !== j) return;
       if (hash !== expected) return reset("Контрольная сумма не совпала. Файл удалён", true);
@@ -172,7 +236,7 @@ export function createTransfer(channel: FileChannel, update: (view: FileView) =>
     if (m.type === "offer") {
       if (m.id === j?.id) return;
       if (j || !crypto.subtle || typeof m.name !== "string" || m.name.length > 255 ||
-          typeof m.size !== "number" || !Number.isSafeInteger(m.size) || m.size < 0 || m.size > MAX_BYTES) {
+          typeof m.size !== "number" || !Number.isSafeInteger(m.size) || m.size < 0 || m.size > STREAM_LIMIT || (m.size > MAX_BYTES && m.stream !== true)) {
         try { send(m.id, "cancel"); } catch { /* disconnected */ }
         return;
       }
@@ -195,7 +259,7 @@ export function createTransfer(channel: FileChannel, update: (view: FileView) =>
       queueMicrotask(() => pump(j));
       return;
     }
-    if (j.phase !== "receiving" || !j.data) return;
+    if (j.phase !== "receiving" || (!j.data && !j.sink)) return;
     if (m.type === "finish") {
       if (j.cursor !== j.size || typeof m.hash !== "string" || !/^[a-f0-9]{64}$/.test(m.hash))
         return reset("Файл получен не полностью", true);
@@ -208,7 +272,27 @@ export function createTransfer(channel: FileChannel, update: (view: FileView) =>
           m.bytes.length !== 4 * Math.ceil(length / 3)) throw new Error();
       const bytes = atob(m.bytes);
       if (bytes.length !== length) throw new Error();
-      for (let i = 0; i < length; i++) j.data[j.cursor++] = bytes.charCodeAt(i);
+      if (j.sink) {
+        if (j.cursor - j.acknowledged + length > WINDOW_BYTES) throw Error("window exceeded");
+        const block = new Uint8Array(length);
+        for (let i = 0; i < length; i++) block[i] = bytes.charCodeAt(i);
+        j.cursor += length;
+        const offset = j.cursor;
+        j.writing = j.writing!.then(async () => {
+          if (job !== j) return;
+          j.hasher!.update(block);
+          await j.sink!.write(block);
+          if (job !== j) return;
+          if (offset % (4 * CHUNK) === 0 || offset === j.size) {
+            j.acknowledged = offset;
+            touch();
+            report(j);
+            send(j.id, "ack", {offset});
+          }
+        }).catch(() => { if (job === j) reset("Ошибка записи на диск", true); });
+        return;
+      }
+      for (let i = 0; i < length; i++) j.data![j.cursor++] = bytes.charCodeAt(i);
       if (j.cursor % (4 * CHUNK) === 0 || j.cursor === j.size) {
         report(j);
         touch();

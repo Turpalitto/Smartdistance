@@ -38,7 +38,8 @@ with sync_playwright() as pw:
     host.mouse.down()
     move(.75)
     host.mouse.up()
-    host.get_by_role("checkbox", name="Экономия трафика", exact=False).check()
+    if os.getenv("SD_ECONOMY") == "1":
+        host.get_by_role("checkbox", name="Экономия трафика", exact=False).check()
     click(host, "Начать показ")
     viewer.wait_for_function('document.querySelector("video")?.videoWidth===400')
     viewer.evaluate("""() => {

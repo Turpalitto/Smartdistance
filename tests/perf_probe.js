@@ -31,7 +31,7 @@
   }
 
   // 16-bit sequence and its inverse, repeated vertically to survive lossy coding.
-  function generate([width, height]) {
+  function generate([width, height, fps, paced]) {
     const source = document.createElement("canvas");
     source.width = width;
     source.height = height;
@@ -58,8 +58,20 @@
     }
     navigator.mediaDevices.getDisplayMedia = async () => {
       draw();
-      observed.timer = setInterval(draw, 1000 / 30);
-      observed.raw = source.captureStream(30);
+      if (paced) {
+        observed.raw = source.captureStream(0);
+        const [track] = observed.raw.getVideoTracks();
+        const tick = () => {
+          if (track.readyState === "ended") return;
+          draw();
+          track.requestFrame();
+          requestAnimationFrame(tick);
+        };
+        requestAnimationFrame(tick);
+      } else {
+        observed.timer = setInterval(draw, 1000 / fps);
+        observed.raw = source.captureStream(fps);
+      }
       return observed.raw;
     };
     document.addEventListener("click", event => {

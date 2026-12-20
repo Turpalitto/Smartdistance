@@ -45,6 +45,9 @@ import kotlinx.coroutines.cancel
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.update
+import kotlinx.coroutines.flow.map
+import kotlinx.coroutines.flow.distinctUntilChanged
+import com.remotedroid.core.BulkPhase
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import org.webrtc.PeerConnection
@@ -334,11 +337,17 @@ class HostService : Service() {
                 val caps = mutableListOf("access-v1")
                 if (!assist) {
                     caps.add("share-v1")
+                    caps.add("bulk-v2")
                     if (com.remotedroid.core.canExtendFiles()) caps.add("files-32")
                     val tools = rtc.collaboration(video = { show ->
                         session === owner && track?.setEnabled(show) == true
                     }) { updateNotification() }
                     ui.update { it.copy(tools = tools) }
+                    tools.scope.launch {
+                        tools.bulk?.state?.map { it.phase }?.distinctUntilChanged()?.collect {
+                            if (session === owner) updateNotification()
+                        }
+                    }
 
                 }
                 rtc.send(Hello(Build.MODEL, Build.VERSION.SDK_INT, capW, capH, rotation(), caps))
@@ -359,7 +368,7 @@ class HostService : Service() {
                 val rtc = peer ?: return@launch
                 when (msg) {
                     is com.remotedroid.core.Share -> if (msg.op == "ready" && msg.id == "v1")
-                        ui.value.tools?.enable(msg.n == 32 && com.remotedroid.core.canExtendFiles()) else ui.value.tools?.receive(msg)
+                        ui.value.tools?.enable(msg.n == 32 && com.remotedroid.core.canExtendFiles(), msg.data == "bulk-v2") else ui.value.tools?.receive(msg)
                     is Quality -> if (msg.kbps in 300..12000 && msg.fps in 10..60 && msg.scale in 1f..3f) rtc.applyQuality(msg)
                     is Ping -> rtc.send(Pong(msg.ts))
                     else -> {
@@ -448,7 +457,10 @@ class HostService : Service() {
         val tools = ui.value.tools
         val message = buildList {
             if (tools?.mic == true) add("Микрофон включён")
-            if (tools?.transfer?.stage == com.remotedroid.core.Stage.REQUEST) add("Откройте запрос обмена")
+            if (tools?.transfer?.stage == com.remotedroid.core.Stage.REQUEST ||
+                tools?.bulk?.state?.value?.phase == BulkPhase.ASK) add("Откройте запрос обмена")
+            if (tools?.bulk?.state?.value?.phase in listOf(BulkPhase.SEND, BulkPhase.RECEIVE))
+                add("Передача файла")
             if (isEmpty()) add("Сессия с «$peerName»")
         }.joinToString(" · ")
         return NotificationCompat.Builder(this, CH)

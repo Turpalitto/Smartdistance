@@ -78,6 +78,7 @@ internal class VideoMeter(private val sending: Boolean) {
     private data class Counters(
         val key: String, val timestampUs: Double, val bytes: Long, val packets: Long,
         val lost: Long?, val bufferDelay: Double?, val emitted: Long?, val freezes: Long?,
+        val decodeTime: Double?, val decoded: Long?,
     )
     private var prior: Counters? = null
 
@@ -121,6 +122,7 @@ internal class VideoMeter(private val sending: Boolean) {
         val now = Counters(
             "${stream.id}/${data["ssrc"]}/${pair?.id}", stream.timestampUs, bytes, packets, count("packetsLost"),
             (data["jitterBufferDelay"] as? Number)?.toDouble(), count("jitterBufferEmittedCount"), count("freezeCount"),
+            (data["totalDecodeTime"] as? Number)?.toDouble(), count("framesDecoded"),
         )
         val old = prior
         prior = now
@@ -137,7 +139,11 @@ internal class VideoMeter(private val sending: Boolean) {
         val freezes = if (now.freezes != null && old.freezes != null && now.freezes >= old.freezes)
             (now.freezes - old.freezes).toInt() else null
 
+        val decoded = if (now.decoded != null && old.decoded != null) now.decoded - old.decoded else 0
+        val perFrame = if (decoded >= 10 && now.decodeTime != null && old.decodeTime != null)
+            1000.0 * (now.decodeTime - old.decodeTime) / decoded else null
         return base.copy(
+            decodeMs = perFrame?.takeIf { it.isFinite() && it >= 0.0 }?.roundToInt(),
             kbps = ((bytes - old.bytes) * 8000.0 / elapsedUs).roundToInt(),
             lossPct = if (total > 0 && lost != null) lost * 100f / total else 0f,
             packets = total,
@@ -175,6 +181,13 @@ class RtcPeer(
 
     private var input: DataChannel? = null
     private var pointer: DataChannel? = null
+    @Volatile private var bulkChannel: DataChannel? = null
+    @Volatile private var sharing: Collaboration? = null
+    private val bulk = BulkPipe { bytes ->
+        val channel = bulkChannel
+        !closed && channel != null && channel.state() == DataChannel.State.OPEN &&
+            channel.send(DataChannel.Buffer(ByteBuffer.wrap(bytes), true))
+    }
     private var statsJob: Job? = null
 
     private val pc: PeerConnection
@@ -204,6 +217,7 @@ class RtcPeer(
 
     init {
         val cfg = PeerConnection.RTCConfiguration(if (lanOnly) emptyList() else Rtc.iceServers()).apply {
+            enableCpuOveruseDetection = true
             sdpSemantics = PeerConnection.SdpSemantics.UNIFIED_PLAN
             continualGatheringPolicy = PeerConnection.ContinualGatheringPolicy.GATHER_CONTINUALLY
             bundlePolicy = PeerConnection.BundlePolicy.MAXBUNDLE
@@ -226,7 +240,8 @@ class RtcPeer(
     // ───────── публичный API ─────────
 
     fun collaboration(video: ((Boolean) -> Boolean)? = null, changed: () -> Unit = {}) =
-        Collaboration(voice, ::microphone, changed, { send(it) }, video = video)
+        Collaboration(voice, ::microphone, changed, { send(it) }, video = video, bulk = bulk)
+            .also { sharing = it }
 
     fun addVideoTrack(track: VideoTrack) {
         pc.addTrack(track, listOf("screen"))
@@ -236,6 +251,7 @@ class RtcPeer(
     suspend fun startOffer(senderAv1: Boolean) {
         input = pc.createDataChannel("input", DataChannel.Init().apply { ordered = true }).also(::attach)
         pointer = pc.createDataChannel("pointer", DataChannel.Init().apply { ordered = false; maxRetransmits = 0 }).also(::attach)
+        bulkChannel = pc.createDataChannel("bulk-v2", DataChannel.Init().apply { ordered = true }).also(::attach)
         val tr = pc.addTransceiver(
             MediaStreamTrack.MediaType.MEDIA_TYPE_VIDEO,
             RtpTransceiver.RtpTransceiverInit(RtpTransceiver.RtpTransceiverDirection.RECV_ONLY),
@@ -267,7 +283,7 @@ class RtcPeer(
     fun applyQuality(q: Quality) {
         val sender = pc.senders.firstOrNull { it.track()?.kind() == "video" } ?: return
         val p = sender.parameters
-        // Preserve fine text in the default profile, prioritize motion only at 60 fps.
+        // Keep 60 fps as the ceiling for both motion profiles. Reduce scale first.
         p.degradationPreference = when {
             q.fps >= 60 -> RtpParameters.DegradationPreference.MAINTAIN_FRAMERATE
             q.scale > 1f -> RtpParameters.DegradationPreference.BALANCED
@@ -299,6 +315,9 @@ class RtcPeer(
         if (closed) return
         microphone(false)
         closed = true
+        sharing = null
+        bulk.close()
+        bulkChannel?.close()
         sigQueue.close()
         runCatching { input?.close(); pointer?.close() }
         runCatching { pc.close() }
@@ -361,6 +380,12 @@ class RtcPeer(
                 if (dc.label() == "input" && dc.state() == DataChannel.State.OPEN) listener.onChannelOpen()
             }
             override fun onMessage(buffer: DataChannel.Buffer) {
+                if (dc.label() == "bulk-v2") {
+                    if (sharing?.streaming == true && buffer.binary && buffer.data.remaining() <= 16384) {
+                        bulk.receive(ByteArray(buffer.data.remaining()).also { buffer.data.get(it) })
+                    }
+                    return
+                }
                 if (buffer.data.remaining() > 8192) return
                 val bytes = ByteArray(buffer.data.remaining()).also { buffer.data.get(it) }
                 decodeMsg(String(bytes))?.let(listener::onMessage)
@@ -383,6 +408,7 @@ class RtcPeer(
             when {
                 dc.label() == "input" && input == null -> input = dc
                 dc.label() == "pointer" && pointer == null -> pointer = dc
+                dc.label() == "bulk-v2" && bulkChannel == null -> bulkChannel = dc
                 else -> return
             }
             attach(dc)

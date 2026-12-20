@@ -30,6 +30,7 @@ class Collaboration(
     private val send: (Share) -> Unit,
     dispatcher: CoroutineDispatcher = Dispatchers.Main.immediate,
     private val video: ((Boolean) -> Boolean)? = null,
+    val bulk: BulkPipe? = null,
 ) {
     val scope = CoroutineScope(SupervisorJob() + dispatcher)
     var mic by mutableStateOf(false)
@@ -65,8 +66,11 @@ class Collaboration(
     val limit get() = if (extended) EXTENDED_LIMIT else FILE_LIMIT
     var held by mutableStateOf(false)
         private set
-    fun enable(large: Boolean = false) {
+    @Volatile var streaming = false
+        private set
+    fun enable(large: Boolean = false, stream: Boolean = false) {
         if (closed || enabled) return
+        streaming = stream && bulk != null
         extended = large
         enabled = true
     }
@@ -85,6 +89,8 @@ class Collaboration(
     fun close() {
         if (closed) return
         microphone(false)
+        streaming = false
+        bulk?.close()
         closed = true
         enabled = false
         clear("")

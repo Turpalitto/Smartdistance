@@ -1,3 +1,4 @@
+import { realtimeVideo } from "./realtimeVideo";
 import { MotionMap, WIDTH, HEIGHT } from "./motion";
 import { Ink, type InkChannel } from "./Ink";
 import { useEffect, useRef, useState, type PointerEvent } from "react";
@@ -17,6 +18,8 @@ export function PrivacyStudio({ channel, source, broadcast, stop }: {
   const drawing = useRef<Mask | null>(null);
   const output = useRef<MediaStream | null>(null);
   const redraw = useRef<() => boolean>(() => false);
+  const direct = useRef<ReturnType<typeof realtimeVideo>>(undefined);
+  const start = useRef<() => ReturnType<typeof realtimeVideo>>(() => undefined);
   const paused = useRef(true);
   const economical = useRef(false);
   const [limited, setLimited] = useState(false);
@@ -27,7 +30,8 @@ export function PrivacyStudio({ channel, source, broadcast, stop }: {
 
   function pause() {
     paused.current = true;
-    output.current?.getTracks().forEach(t => { t.enabled = false; });
+    if (direct.current) direct.current.blank();
+    else output.current?.getTracks().forEach(t => { t.enabled = false; });
     setLive(false);
   }
 
@@ -44,23 +48,25 @@ export function PrivacyStudio({ channel, source, broadcast, stop }: {
     let sampler = probe.getContext("2d", {willReadFrequently: true});
     let map = new MotionMap(), lastSample = 0;
     let width = 0, height = 0;
-    function frame() {
-      if (video.readyState < 2 || !video.videoWidth) return false;
-      const changed = width !== 0 && (width !== video.videoWidth || height !== video.videoHeight);
-      if (width !== video.videoWidth || height !== video.videoHeight) {
+    function frame(input?: VideoFrame) {
+      if (!input && (video.readyState < 2 || !video.videoWidth)) return false;
+      const vw = input?.displayWidth ?? video.videoWidth;
+      const vh = input?.displayHeight ?? video.videoHeight;
+      const changed = width !== 0 && (width !== vw || height !== vh);
+      if (width !== vw || height !== vh) {
         if (width) {
           pause();
           setError("Размер источника изменился. Проверьте скрытые области перед продолжением.");
         }
-        width = video.videoWidth;
-        height = video.videoHeight;
+        width = vw;
+        height = vh;
         const scale = Math.min(1, 1920 / Math.max(width, height));
         surface.width = Math.round(width * scale);
         surface.height = Math.round(height * scale);
         setReady(true);
       }
       const { width: w, height: h } = surface;
-      ctx.drawImage(video, 0, 0, w, h);
+      ctx.drawImage(input ?? video, 0, 0, w, h);
       ctx.fillStyle = "#10182c";
       for (const { start, end } of masks.current) {
         ctx.fillRect(Math.floor(Math.min(start.x,end.x)*w)-2, Math.floor(Math.min(start.y,end.y)*h)-2,
@@ -79,6 +85,7 @@ export function PrivacyStudio({ channel, source, broadcast, stop }: {
     let callback = 0, interval = 0, trailing = 0;
     function update() {
       clearTimeout(trailing);
+      if (direct.current && !paused.current) return;
       const now = performance.now();
       // Never skip geometry checks, explicit redraws or pause transitions.
       if (map.mode === "idle" && !paused.current && now - lastSample < 90 &&
@@ -108,6 +115,25 @@ export function PrivacyStudio({ channel, source, broadcast, stop }: {
       callback = video.requestVideoFrameCallback(next);
     } else interval = window.setInterval(update, 1000 / 30);
     const track = source.getVideoTracks()[0];
+    let previewAt = 0;
+    start.current = () => realtimeVideo(track, input => {
+      if (paused.current || document.hidden || track.muted || drawing.current) return null;
+      const changed = width !== input.displayWidth || height !== input.displayHeight;
+      const composite = masks.current.length > 0 || surface.width !== input.displayWidth ||
+        surface.height !== input.displayHeight;
+      const now = performance.now();
+      if (changed || composite || now - previewAt >= 100) {
+        if (!frame(input)) return null;
+        previewAt = now;
+      }
+      if (paused.current) return null;
+      // Only a mask-free, unscaled frame may bypass the canvas copy.
+      return composite ? new VideoFrame(surface, {timestamp: input.timestamp}) : input.clone();
+    }, () => {
+      direct.current?.close();
+      pause();
+      setError("Видеоканал остановлен. Закройте показ и повторите в экономичном режиме.");
+    });
     track.addEventListener("mute", pause);
     const hide = () => { if (document.hidden) pause(); };
     document.addEventListener("visibilitychange", hide);
@@ -117,6 +143,8 @@ export function PrivacyStudio({ channel, source, broadcast, stop }: {
       if (callback) video.cancelVideoFrameCallback(callback);
       track.removeEventListener("mute", pause);
       document.removeEventListener("visibilitychange", hide);
+      direct.current?.close();
+      direct.current = undefined;
       video.srcObject = null;
       output.current?.getTracks().forEach(t => t.stop());
       output.current = null;
@@ -134,9 +162,14 @@ export function PrivacyStudio({ channel, source, broadcast, stop }: {
     if (!redraw.current()) return;
     if (!output.current) {
       try {
-        const stream = canvas.current!.captureStream(economical.current ? 24 : 60);
+        if (!economical.current) {
+          try { direct.current = start.current(); } catch { direct.current = undefined; }
+        }
+        const stream = direct.current?.stream ?? canvas.current!.captureStream(economical.current ? 24 : 60);
         stream.getVideoTracks()[0].contentHint = "detail";
         if (!broadcast(stream)) {
+          direct.current?.close();
+          direct.current = undefined;
           stream.getTracks().forEach(t => t.stop());
           return;
         }
