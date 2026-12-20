@@ -145,7 +145,7 @@ class ControllerViewModel(app: Application) : AndroidViewModel(app) {
                         timing = null
                         adaptation.reset()
                         ui.value.tools?.microphone(false)
-                        ui.update { it.copy(reconnecting = true) }
+                        ui.update { it.copy(reconnecting = true, access = Access()) }
                         dropJob?.cancel()
                         dropJob = viewModelScope.launch {
                             delay(1800)
@@ -239,10 +239,19 @@ class ControllerViewModel(app: Application) : AndroidViewModel(app) {
 
     // ───────── ввод ─────────
 
-    fun touch(action: Int, nx: Float, ny: Float) = if (BuildConfig.ASSISTED) peer?.send(Touch(action, nx, ny), fast = action == TouchAction.MOVE) else null
-    fun pinch(cx: Float, cy: Float, from: Float, to: Float) = if (BuildConfig.ASSISTED) peer?.send(Pinch(cx, cy, from, to)) else null
-    fun scroll(x: Float, y: Float, dx: Float, dy: Float) = if (BuildConfig.ASSISTED) peer?.send(Scroll(x, y, dx, dy)) else null
-    fun global(a: GlobalAction) = if (BuildConfig.ASSISTED) peer?.send(Global(a)) else null
+    private var sequence = 0L
+
+    private fun input(command: (String) -> Msg) {
+        val state = ui.value
+        if (!BuildConfig.ASSISTED || state.reconnecting || state.access.seconds <= 0) return
+        val msg = command(state.access.grant)
+        peer?.send(msg, fast = msg is Touch && msg.a == TouchAction.MOVE)
+    }
+
+    fun touch(action: Int, nx: Float, ny: Float) = input { Touch(action, nx, ny, it, ++sequence) }
+    fun pinch(cx: Float, cy: Float, from: Float, to: Float) = input { Pinch(cx, cy, from, to, grant = it) }
+    fun scroll(x: Float, y: Float, dx: Float, dy: Float) = input { Scroll(x, y, dx, dy, it) }
+    fun global(a: GlobalAction) = input { Global(a, it) }
 
     fun cycleQuality() {
         val state = ui.value

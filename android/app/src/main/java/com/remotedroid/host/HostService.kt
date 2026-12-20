@@ -69,6 +69,7 @@ data class HostUi(
     val lanAddr: String? = null,
     val ticket: String? = null,
     val access: Access = Access(),
+    val renewal: String? = null,
     val requestFrom: String? = null,
     val streamingWith: String? = null,
     val stats: LinkStats = LinkStats(),
@@ -90,9 +91,17 @@ class HostService : Service() {
         const val ACTION_ACCEPT = "rd.accept"
         const val ACTION_REJECT = "rd.reject"
         const val ACTION_REVOKE = "rd.revoke"
+        private const val ACTION_RENEW = "rd.renew"
+        fun renew(c: Context, ticket: String) = c.startService(
+            Intent(c, HostService::class.java).setAction(ACTION_RENEW).putExtra("renewal", ticket))
         const val ACTION_END = "rd.end"
         const val EXTRA_PROJECTION = "projection"
         private const val CH = "rd_session"
+        fun canShowControls(context: Context): Boolean {
+            val nm = context.getSystemService(NotificationManager::class.java)
+            return nm.areNotificationsEnabled() &&
+                (nm.getNotificationChannel(CH)?.importance ?: 0) > NotificationManager.IMPORTANCE_NONE
+        }
         private const val NID = 41
 
         val ui = MutableStateFlow(HostUi())
@@ -128,6 +137,8 @@ class HostService : Service() {
     private var source: VideoSource? = null
     private var track: VideoTrack? = null
     private var budget: ActionBudget? = null
+    private var priorActions = 0
+    private var inputRevoked = false
     private var startedAt = 0L
     private var session: Pending? = null
     private var timer: Job? = null
@@ -156,6 +167,15 @@ class HostService : Service() {
             ACTION_REJECT -> if (pending?.ticket == intent.getStringExtra("ticket")) rejectPending()
             "com.remotedroid.MUTE" -> ui.value.tools?.microphone(false)
             ACTION_REVOKE -> revokeInput()
+            ACTION_RENEW -> {
+                val current = budget
+                if (current != null && !inputRevoked && session != null && controlAvailable() &&
+                    current.consumeRenewal(intent.getStringExtra("renewal"))) {
+                    priorActions += current.used
+                    budget = newBudget(true)
+                    publishAccess(true)
+                }
+            }
             ACTION_END -> endSession("Отключено владельцем")
             ACTION_STOP -> shutdown()
         }
@@ -248,6 +268,8 @@ class HostService : Service() {
         val p = pending ?: return
         val voice = p.voice && consent && !assist &&
             checkSelfPermission(android.Manifest.permission.RECORD_AUDIO) == android.content.pm.PackageManager.PERMISSION_GRANTED
+        inputRevoked = false
+        priorActions = 0
         session = p
         startedAt = SystemClock.elapsedRealtime()
         pending = null
@@ -299,16 +321,26 @@ class HostService : Service() {
         }
     }
 
+    private fun controlAvailable(): Boolean {
+        return BuildConfig.ASSISTED && Control.injector != null && canShowControls(this) &&
+            !getSystemService(android.app.KeyguardManager::class.java).isDeviceLocked
+    }
+
+    private fun newBudget(allow: Boolean) = ActionBudget(
+        allow, if (allow) java.util.UUID.randomUUID().toString() else "", SystemClock::elapsedRealtime)
+
     private fun publishAccess(force: Boolean = false) {
         val access = budget?.status() ?: Access()
-        if (!force && ui.value.access == access) return
+        val ticket = budget?.renewalTicket()
+        if (!force && ui.value.access == access && ui.value.renewal == ticket) return
         if (access.seconds == 0) Control.injector?.cancel()
-        ui.update { it.copy(access = access) }
+        ui.update { it.copy(access = access, renewal = ticket) }
         peer?.send(access)
         if (force || access.seconds == 0) updateNotification()
     }
 
     private fun revokeInput() {
+        inputRevoked = true
         budget?.revoke()
         publishAccess()
     }
@@ -337,7 +369,7 @@ class HostService : Service() {
             scope.launch {
                 if (session !== owner || budget != null) return@launch
                 val rtc = peer ?: return@launch
-                budget = ActionBudget(assist && Control.injector != null, SystemClock::elapsedRealtime)
+                budget = newBudget(assist && !inputRevoked && controlAvailable())
                 val caps = mutableListOf("access-v1")
                 if (!assist) {
                     caps.add("share-v1")
@@ -358,9 +390,10 @@ class HostService : Service() {
                 rtc.send(Hello(Build.MODEL, Build.VERSION.SDK_INT, capW, capH, rotation(), caps))
                 publishAccess(true)
                 timer = scope.launch {
-                    while (ui.value.access.seconds > 0) {
+                    while (assist && !inputRevoked && session === owner) {
                         delay(250)
-                        if (Control.injector == null) revokeInput() else publishAccess()
+                        if (session !== owner) break
+                        if (!controlAvailable()) revokeInput() else publishAccess()
                     }
                 }
                 rtc.startStats { st -> scope.launch {
@@ -400,6 +433,8 @@ class HostService : Service() {
                             endSession("Устройство заблокировано")
                             return@launch
                         }
+                        if (inputRevoked || !assist) return@launch
+                        if (!controlAvailable()) { revokeInput(); return@launch }
                         val injector = Control.injector ?: return@launch
                         if (budget?.admit(msg) == true) injector.handle(msg)
                         publishAccess()
@@ -415,7 +450,7 @@ class HostService : Service() {
         if (session == null) return
         session = null
         timer?.cancel()
-        val used = budget?.used ?: 0
+        val used = priorActions + (budget?.used ?: 0)
         budget = null
         Control.injector?.cancel()
         dropJob?.cancel(); watchJob?.cancel()
@@ -432,7 +467,7 @@ class HostService : Service() {
         pass = newPass() // одноразовый пароль сгорает после сессии
         val duration = (SystemClock.elapsedRealtime() - startedAt) / 1000
         ui.update {
-            it.copy(tools = null, streamingWith = null, access = Access(), ticket = null, requestFrom = null,
+            it.copy(tools = null, streamingWith = null, access = Access(), renewal = null, ticket = null, requestFrom = null,
                 pass = pass, stats = LinkStats(), notice = reason, receipt = Receipt(duration, used, reason))
         }
         if (ui.value.running) foreground(listening = true)
@@ -493,6 +528,17 @@ class HostService : Service() {
             .setContentTitle(if (listening) "Smartdistance ожидает подключений" else if (ui.value.access.seconds > 0) "Удалённое управление" else if (ui.value.tools?.paused == true) "Передача видео на паузе" else "Идёт показ экрана")
             .setContentText(if (listening) "Пароль и ID — в приложении" else message)
             .apply { if (tools?.mic == true) addAction(0, "Выключить микрофон", mute) }
+            .apply {
+                if (ui.value.access.seconds > 0) {
+                    val revoke = PendingIntent.getService(this@HostService, 4,
+                        Intent(this@HostService, HostService::class.java).setAction(ACTION_REVOKE),
+                        PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT)
+                    addAction(0, "Запретить жесты", revoke)
+                    setWhen(System.currentTimeMillis() + ui.value.access.seconds * 1000L)
+                    setUsesChronometer(true)
+                    setChronometerCountDown(true)
+                }
+            }
             .setOngoing(true)
             .setContentIntent(open)
             .setPriority(NotificationCompat.PRIORITY_HIGH)

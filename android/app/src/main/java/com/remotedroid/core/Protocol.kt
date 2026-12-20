@@ -33,20 +33,20 @@ data class DisplayInfo(val w: Int, val h: Int, val rotation: Int) : Msg
 object TouchAction { const val DOWN = 0; const val MOVE = 1; const val UP = 2; const val CANCEL = 3 }
 
 @Serializable @SerialName("touch")
-data class Touch(val a: Int, val x: Float, val y: Float) : Msg
+data class Touch(val a: Int, val x: Float, val y: Float, val grant: String = "", val sequence: Long = 0) : Msg
 
 /** Щипок/разведение: центр, начальное и конечное расстояние между пальцами (в долях экрана). */
 @Serializable @SerialName("pinch")
-data class Pinch(val cx: Float, val cy: Float, val from: Float, val to: Float, val ms: Long = 250) : Msg
+data class Pinch(val cx: Float, val cy: Float, val from: Float, val to: Float, val ms: Long = 250, val grant: String = "") : Msg
 
 /** Прокрутка колесом/трекпадом: dx, dy в долях экрана. */
 @Serializable @SerialName("scroll")
-data class Scroll(val x: Float, val y: Float, val dx: Float, val dy: Float) : Msg
+data class Scroll(val x: Float, val y: Float, val dx: Float, val dy: Float, val grant: String = "") : Msg
 
 enum class GlobalAction { BACK, HOME, RECENTS, NOTIFICATIONS, QUICK_SETTINGS, LOCK, SCREENSHOT, POWER_DIALOG }
 
 @Serializable @SerialName("global")
-data class Global(val action: GlobalAction) : Msg
+data class Global(val action: GlobalAction, val grant: String = "") : Msg
 
 /** Ввод текста в сфокусированное поле. del = количество символов для удаления перед вставкой. */
 @Serializable @SerialName("text")
@@ -94,7 +94,7 @@ enum class Profile(val kbps: Int, val fps: Int, val scale: Float) {
 
 /** Informational only. Only the host can grant or revoke access. */
 @Serializable @SerialName("access")
-data class Access(val seconds: Int = 0, val remaining: Int = 0) : Msg {
+data class Access(val seconds: Int = 0, val remaining: Int = 0, val grant: String = "") : Msg {
     val label: String get() = if (seconds == 0) "Только просмотр"
         else "Управление · $seconds с · осталось действий $remaining"
 }

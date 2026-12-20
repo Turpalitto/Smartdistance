@@ -109,6 +109,18 @@ class MainActivity : ComponentActivity() {
             }
         }
 
+        var disclosure by remember { mutableStateOf(false) }
+        if (disclosure && !a11y && host.streamingWith == null) AlertDialog(
+            onDismissRequest = { disclosure = false },
+            title = { Text("Как работает управление") },
+            text = { Text("Служба специальных возможностей Smartdistance выполняет касания, свайпы, масштабирование и команды навигации по всему телефону от подключённого помощника. Она не читает текст окон. Показ экрана отдельно передаёт изображение помощнику, включая видимые личные данные. Не открывайте пароли, банковские приложения и коды подтверждения. Без службы доступен просмотр. Разрешение на жесты выдаётся отдельно в каждом сеансе.") },
+            confirmButton = { TextButton({
+                disclosure = false
+                startActivity(Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS))
+            }) { Text("Согласен, открыть настройки") } },
+            dismissButton = { TextButton({ disclosure = false }) { Text("Только просмотр") } },
+        )
+
         val actions = remember {
             HomeActions(
                 connect = { target = it },
@@ -118,7 +130,7 @@ class MainActivity : ComponentActivity() {
                     if (Build.VERSION.SDK_INT >= 33) notifPerm.launch(Manifest.permission.POST_NOTIFICATIONS) else HostService.start(this)
                 },
                 stopHost = { HostService.stop(this) },
-                openAccessibility = { if (com.remotedroid.BuildConfig.ASSISTED) startActivity(Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS)) },
+                openAccessibility = { if (com.remotedroid.BuildConfig.ASSISTED) disclosure = true },
                 revoke = { HostService.revoke(this) },
                 endSession = { HostService.endSession(this) },
             )
@@ -140,19 +152,21 @@ class MainActivity : ComponentActivity() {
         host.requestFrom?.let { who ->
             val request = host.ticket ?: return@let
             val voice = voiceTicket == request
-            var assist by remember(request) { mutableStateOf(false) }
+            val canControl = a11y && HostService.canShowControls(this)
+            var assist by remember(request, canControl) { mutableStateOf(false) }
             AlertDialog(
                 onDismissRequest = { HostService.reject(this, request) },
                 title = { Text("Показать экран?") },
                 text = {
                     Column(Modifier.verticalScroll(rememberScrollState())) {
                         Text("«$who» увидит содержимое экрана, включая уведомления. Имя указал собеседник. Подтверждайте только знакомые запросы.")
-                        if (a11y) {
+                        if (a11y && !canControl) Text("Для управления нужны уведомления сеанса с кнопкой отключения. Сейчас доступен просмотр.")
+                        if (canControl) {
                             Row(Modifier.toggleable(assist) { assist = it; if (it) voiceTicket = null }, verticalAlignment = Alignment.CenterVertically) {
                                 Checkbox(checked = assist, onCheckedChange = null)
                                 Text("Временное управление")
                             }
-                            Text("Разрешить до 5 жестов или команд навигации за 60 секунд по всему телефону. Затем останется просмотр.")
+                            Text("Разрешить до 5 жестов или команд навигации за 60 секунд по всему телефону. После этого останется просмотр. Только вы сможете выдать новое разрешение.")
                         }
                         if (host.voiceRequested && !assist) {
                             Row(Modifier.toggleable(voice) {
@@ -173,13 +187,13 @@ class MainActivity : ComponentActivity() {
                     TextButton({
                         if (ticket != null) return@TextButton
                         ticket = request
-                        grant = assist && a11y
+                        grant = assist && canControl && HostService.canShowControls(this)
                         val manager = getSystemService(MediaProjectionManager::class.java)
                         val capture = if (grant && Build.VERSION.SDK_INT >= 34) {
                             manager.createScreenCaptureIntent(MediaProjectionConfig.createConfigForDefaultDisplay())
                         } else manager.createScreenCaptureIntent()
                         projection.launch(capture)
-                    }, enabled = ticket == null) { Text(if (assist && a11y) "Дать управление" else "Только просмотр") }
+                    }, enabled = ticket == null) { Text(if (assist && canControl) "Дать управление" else "Только просмотр") }
                 },
                 dismissButton = { TextButton({ HostService.reject(this, request) }) { Text("Отклонить") } },
             )

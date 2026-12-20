@@ -1,5 +1,6 @@
 package com.remotedroid.ui
 
+import androidx.compose.material3.AlertDialog
 import android.content.ClipData
 import android.content.ClipboardManager
 import android.content.Context
@@ -91,7 +92,7 @@ fun HomeScreen(ctl: CtlUi, host: HostUi, a11y: Boolean, actions: HomeActions) {
     Scaffold(snackbarHost = { SnackbarHost(snack) }) { pad ->
         Column(Modifier.padding(pad).fillMaxSize()) {
             Text("Smartdistance", fontSize = 28.sp, fontWeight = FontWeight.Bold, modifier = Modifier.padding(20.dp, 20.dp, 20.dp, 4.dp))
-            Text("Помощь с разрешения владельца", color = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.padding(horizontal = 20.dp))
+            Text(if (BuildConfig.ASSISTED) "Управление с разрешения владельца" else "Совместный просмотр", color = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.padding(horizontal = 20.dp))
             if (BuildConfig.SIGNALING_URL.isNotEmpty() && !host.running && ctl.phase in listOf(Phase.IDLE, Phase.ERROR)) RelayDialog()
             Spacer(Modifier.height(12.dp))
             TabRow(selectedTabIndex = tab) {
@@ -205,6 +206,20 @@ private fun HostTab(host: HostUi, a11y: Boolean, a: HomeActions) {
                             androidx.compose.material3.LinearProgressIndicator(progress = { host.access.seconds / 60f }, modifier = Modifier.fillMaxWidth())
                             OutlinedButton(a.revoke) { Text("Оставить только просмотр") }
                         }
+                        host.renewal?.let { ticket ->
+                            var confirm by remember(ticket) { mutableStateOf(false) }
+                            OutlinedButton({ confirm = true }) { Text("Снова разрешить управление") }
+                            if (confirm) AlertDialog(
+                                onDismissRequest = { confirm = false },
+                                title = { Text("Ещё 5 действий?") },
+                                text = { Text("«$who» сможет снова нажимать и выполнять жесты на всём телефоне до 60 секунд. Не разрешайте доступ по просьбе незнакомого человека.") },
+                                confirmButton = { TextButton({
+                                    confirm = false
+                                    com.remotedroid.host.HostService.renew(ctx, ticket)
+                                }) { Text("Разрешить на минуту") } },
+                                dismissButton = { TextButton({ confirm = false }) { Text("Оставить просмотр") } }
+                            )
+                        }
                         Text("${host.stats.rttMs} мс · ${host.stats.fps} fps · ${host.stats.kbps / 1000f} Мбит · ${host.stats.codec} ${host.stats.route}")
                         Button(a.endSession) { Text("Отключить немедленно") }
                     }
@@ -218,7 +233,7 @@ private fun HostTab(host: HostUi, a11y: Boolean, a: HomeActions) {
                     Column(Modifier.padding(18.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
                         Text("Последний сеанс · ${receipt.seconds / 60} мин ${receipt.seconds % 60} с", fontWeight = FontWeight.Bold)
                         Text(receipt.reason)
-                        if (BuildConfig.ASSISTED) Text("Разрешено действий · ${receipt.actions} из 5")
+                        if (BuildConfig.ASSISTED) Text("Принято команд за сеанс · ${receipt.actions}")
                         Text("Одноразовый пароль заменён", style = MaterialTheme.typography.bodySmall)
                     }
                 }

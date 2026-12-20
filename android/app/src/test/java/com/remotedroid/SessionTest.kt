@@ -59,4 +59,65 @@ class SessionTest {
         repeat(9) { assertEquals(Profile.SAVER, auto.sample(Profile.SAVER, 60, .2f, 100)) }
         assertEquals(Profile.BALANCED, auto.sample(Profile.SAVER, 60, 0f, 100))
     }
+
+    @Test fun expiredGrantNeedsNewLocalConfirmationAndRejectsLateCommands() {
+        val first = ActionBudget(true, "first") { time }
+        val command = home.copy(grant = "first")
+        assertFalse(first.consumeRenewal("first"))
+        repeat(5) { assertTrue(first.admit(command)) }
+        assertFalse(first.admit(command))
+        assertNull(first.renewalTicket())
+        time += 1999
+        assertNull(first.renewalTicket())
+        time++
+        assertFalse(first.consumeRenewal("other"))
+        assertTrue(first.consumeRenewal(first.renewalTicket()))
+        assertFalse(first.consumeRenewal("first"))
+        val next = ActionBudget(true, "second") { time }
+        assertFalse(next.admit(command))
+        assertFalse(next.admit(home))
+        assertFalse(next.admit(Access(60, 5, "second")))
+        assertTrue(next.admit(home.copy(grant = "second")))
+    }
+
+    @Test fun ownerRevokeOrViewOnlyCannotRenew() {
+        for (allowed in listOf(false, true)) {
+            val b = ActionBudget(allowed, "id") { time }
+            if (allowed) b.revoke()
+            time += 61000
+            assertNull(b.renewalTicket())
+            time += 3000
+            assertFalse(b.consumeRenewal("id"))
+            assertNull(b.renewalTicket())
+        }
+    }
+
+    @Test fun lateMoveCannotJoinAnotherStroke() {
+        val b = ActionBudget(true, "grant") { time }
+        fun send(kind: Int, n: Long): Boolean {
+            val msg = Touch(kind, .25f, .5f, "grant", n)
+            assertEquals(msg, decodeMsg(msg.encode()))
+            return b.admit(msg)
+        }
+        assertTrue(send(TouchAction.DOWN, 1))
+        assertTrue(send(TouchAction.UP, 3))
+        assertTrue(send(TouchAction.DOWN, 4))
+        assertFalse(send(TouchAction.MOVE, 2))
+        assertTrue(send(TouchAction.MOVE, 5))
+        assertFalse(send(TouchAction.MOVE, 5))
+        assertTrue(send(TouchAction.UP, 6))
+        assertEquals(2, b.used)
+    }
+
+    @Test fun timedOutGestureCannotContinueOrReopenItself() {
+        val b = ActionBudget(true, "a") { time }
+        assertTrue(b.admit(Touch(TouchAction.DOWN, .5f, .5f, "a", 1)))
+        time += 60000
+        assertFalse(b.admit(Touch(TouchAction.UP, .5f, .5f, "a", 2)))
+        assertNull(b.renewalTicket())
+        time += 2000
+        assertEquals("a", b.renewalTicket())
+        b.revoke()
+        assertFalse(b.consumeRenewal("a"))
+    }
 }

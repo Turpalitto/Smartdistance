@@ -151,7 +151,7 @@ fun RemoteScreen(vm: ControllerViewModel, onExit: () -> Unit) {
 
                 // слой жестов: нормализованные координаты → Host
                 Box(
-                    Modifier.fillMaxSize().pointerInput(vm, ui.access.seconds > 0) {
+                    Modifier.fillMaxSize().pointerInput(vm, ui.access.grant, ui.access.seconds > 0) {
                         if (ui.access.seconds == 0) return@pointerInput
                         awaitEachGesture {
                             val first = awaitFirstDown(requireUnconsumed = false)

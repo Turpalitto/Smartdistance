@@ -29,7 +29,7 @@ class AccessibilityInjector(private val svc: AccessibilityService) : InputInject
     private companion object { const val STEP_MS = 12L }
 
     override fun cancel() {
-        if (stroke != null) touch(Touch(TouchAction.CANCEL, 0f, 0f))
+        if (stroke != null && !pendEnd) touch(Touch(TouchAction.CANCEL, 0f, 0f))
     }
 
     private var stroke: StrokeDescription? = null
@@ -39,6 +39,7 @@ class AccessibilityInjector(private val svc: AccessibilityService) : InputInject
     private var pendY: Float? = null
     private var pendEnd = false
     private var inFlight = false
+    private var generation = 0L
 
     override fun handle(msg: Msg) {
         check(Looper.myLooper() == Looper.getMainLooper())
@@ -88,11 +89,12 @@ class AccessibilityInjector(private val svc: AccessibilityService) : InputInject
     }
 
     private fun dispatch(s: StrokeDescription) {
+        val current = ++generation
         inFlight = true
         val g = GestureDescription.Builder().addStroke(s).build()
         val ok = svc.dispatchGesture(g, object : AccessibilityService.GestureResultCallback() {
-            override fun onCompleted(d: GestureDescription) { inFlight = false; pump() }
-            override fun onCancelled(d: GestureDescription) { inFlight = false; resetStroke() }
+            override fun onCompleted(d: GestureDescription) { if (current == generation) { inFlight = false; pump() } }
+            override fun onCancelled(d: GestureDescription) { if (current == generation) { inFlight = false; resetStroke() } }
         }, null)
         if (!ok) { inFlight = false; resetStroke() }
     }

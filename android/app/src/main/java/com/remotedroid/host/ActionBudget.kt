@@ -3,13 +3,33 @@ package com.remotedroid.host
 import com.remotedroid.core.*
 
 /** Owned by the main thread. A grant is single-use, even across a channel reconnect. */
-class ActionBudget(allowed: Boolean, private val now: () -> Long) {
+class ActionBudget(allowed: Boolean, private val grant: String = "", private val now: () -> Long) {
+    private var renewable = allowed && grant.isNotEmpty()
+    private var inactiveSince: Long? = null
+
+    // Only the local service can consume this one-shot ticket, after the last
+    // gesture has settled and a separate confirmation has been shown.
+    fun renewalTicket(): String? {
+        if (!renewable || status().seconds != 0) return null
+        val time = now()
+        val since = inactiveSince ?: time.also { inactiveSince = it }
+        return grant.takeIf { time - since >= 2000L }
+    }
+
+    fun consumeRenewal(ticket: String?): Boolean {
+        if (ticket == null || ticket != renewalTicket()) return false
+        revoke()
+        return true
+    }
+
     private var deadline = if (allowed) now() + 60_000 else 0L
     private var touching = false
+    private var lastSequence = 0L
     var used = 0
         private set
 
     fun revoke() {
+        renewable = false
         deadline = 0L
         touching = false
     }
@@ -17,12 +37,26 @@ class ActionBudget(allowed: Boolean, private val now: () -> Long) {
     fun status(): Access {
         val left = deadline - now()
         if (left <= 0 || (used == 5 && !touching)) return Access()
-        return Access(((left + 999) / 1000).toInt(), 5 - used)
+        return Access(((left + 999) / 1000).toInt(), 5 - used, grant)
     }
 
     fun admit(m: Msg): Boolean {
         if (now() >= deadline) return false
+        val supplied = when (m) {
+            is Touch -> m.grant
+            is Pinch -> m.grant
+            is Scroll -> m.grant
+            is Global -> m.grant
+            else -> return false
+        }
+        if (supplied != grant) return false
         if (m is Touch) {
+            // MOVE may arrive later than UP, or even during the next gesture.
+            if (grant.isNotEmpty()) {
+                if (m.sequence <= lastSequence) return false
+                if (m.a != TouchAction.DOWN && !touching) return false
+                lastSequence = m.sequence
+            }
             if (m.x !in 0f..1f || m.y !in 0f..1f) return false
             when (m.a) {
                 TouchAction.MOVE -> return touching
