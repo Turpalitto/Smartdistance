@@ -69,3 +69,15 @@ for (const trust of [false, true]) {
     assert.equal((await b.read()).reason, trust ? "not_found" : "rate_limited");
   });
 }
+
+test("voice needs both peers to opt in", {timeout:3000}, async t => {
+  const [a,b] = await setup(t);
+  for (const [ask, accept] of [[false,true],[true,false],[true,true]]) {
+    a.send("connect",b.id,{pass:"123456",voice:ask});
+    assert.equal((await b.read()).voice,ask);
+    b.send("accepted",a.id,{voice:accept});
+    assert.equal((await a.read()).voice,ask && accept);
+    a.send("bye",b.id);
+    assert.equal((await b.read()).type,"bye");
+  }
+});

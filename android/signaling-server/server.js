@@ -58,12 +58,12 @@ export function createServer({port = 8080, timeout = 45000, trustCaddy = false} 
         if (!target || target === ws) return error("not_found");
         if (ws.pair || target.pair) return error("busy");
         if (typeof m.pass !== "string" || !/^[0-9]{6}$/.test(m.pass)) return error("bad_pass");
-        const pair = {viewer: ws, host: target, accepted:false};
+        const pair = {viewer: ws, host: target, accepted:false, voice:m.voice === true};
         ws.pair = target.pair = pair;
         pair.timer = setTimeout(() => {
           if (ws.pair === pair) { unlink(ws, true); error("timeout"); }
         }, timeout);
-        return send(target, {type, from:ws.id, pass:m.pass, name:typeof m.name === "string" ? m.name.slice(0,40) : ""});
+        return send(target, {type, from:ws.id, pass:m.pass, voice:pair.voice, name:typeof m.name === "string" ? m.name.slice(0,40) : ""});
       }
       const pair = ws.pair;
       if (!messages.has(type) || !pair || !target || target === ws || target.pair !== pair) return;
@@ -76,7 +76,7 @@ export function createServer({port = 8080, timeout = 45000, trustCaddy = false} 
       else if (!pair.accepted) return;
       if ((type === "offer" && ws !== pair.viewer) || (type === "answer" && ws !== pair.host)) return;
       const {sdp, mid, idx, cand, reason} = m;
-      send(target, {type, from:ws.id, sdp, mid, idx, cand, reason});
+      send(target, {type, from:ws.id, ...(type === "accepted" ? {voice:pair.voice && m.voice === true} : {}), sdp, mid, idx, cand, reason});
     });
   });
   const heartbeat = setInterval(() => {

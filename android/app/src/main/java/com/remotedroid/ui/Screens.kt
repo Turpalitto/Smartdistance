@@ -200,6 +200,7 @@ private fun HostTab(host: HostUi, a11y: Boolean, a: HomeActions) {
                     Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
                         Text(host.access.label, fontWeight = FontWeight.Bold)
                         Text("Экран видит $who")
+                        host.tools?.let { SessionTools(it) }
                         if (host.access.seconds > 0) {
                             androidx.compose.material3.LinearProgressIndicator(progress = { host.access.seconds / 60f }, modifier = Modifier.fillMaxWidth())
                             OutlinedButton(a.revoke) { Text("Оставить только просмотр") }

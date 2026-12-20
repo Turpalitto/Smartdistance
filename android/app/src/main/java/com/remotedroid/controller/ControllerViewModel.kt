@@ -43,6 +43,7 @@ sealed interface Target {
 enum class Phase { IDLE, CONNECTING, WAITING_CONSENT, NEGOTIATING, LIVE, ERROR }
 
 data class CtlUi(
+    val tools: com.remotedroid.core.Collaboration? = null,
     val phase: Phase = Phase.IDLE,
     val message: String? = null,
     val device: String = "",
@@ -71,13 +72,16 @@ class ControllerViewModel(app: Application) : AndroidViewModel(app) {
 
     // ───────── подключение ─────────
 
-    fun connect(t: Target) {
+    private var requestedVoice = false
+    fun connect(t: Target) = connect(t, false)
+    fun connect(t: Target, voice: Boolean) {
         if (ui.value.phase !in listOf(Phase.IDLE, Phase.ERROR)) return
         if (t is Target.Lan && (!BuildConfig.DEBUG || !com.remotedroid.core.validLan(t.host, t.port))) {
             return fail("Для локального теста нужен частный IPv4-адрес и debug-сборка")
         }
         if (t is Target.Cloud && BuildConfig.SIGNALING_URL.isBlank()) return fail("Сервер по ID не настроен")
         disconnect(silent = true)
+        requestedVoice = voice
         ui.value = CtlUi(phase = Phase.CONNECTING, message = "Подключаемся…")
         val (s, to, pw) = when (t) {
             is Target.Cloud -> Triple<WsSignaling, String, String>(WsSignaling(BuildConfig.SIGNALING_URL), t.id.filter(Char::isDigit), t.pass)
@@ -99,11 +103,11 @@ class ControllerViewModel(app: Application) : AndroidViewModel(app) {
         when (s.type) {
             "open" -> {
                 if (ui.value.phase == Phase.CONNECTING) {
-                    this.sig?.send(Sig("connect", to = remote, pass = pass, name = Build.MODEL))
+                    this.sig?.send(Sig("connect", to = remote, pass = pass, name = Build.MODEL, voice = requestedVoice))
                     ui.update { it.copy(phase = Phase.WAITING_CONSENT, message = "Ждём разрешения владельца…") }
                 }
             }
-            "accepted" -> if (ui.value.phase == Phase.WAITING_CONSENT) startPeer()
+            "accepted" -> if (ui.value.phase == Phase.WAITING_CONSENT) startPeer(requestedVoice && s.voice)
             "rejected" -> fail("Владелец отклонил запрос")
             "error" -> when (s.reason) {
                 "bad_pass" -> fail("Неверный пароль")
@@ -118,9 +122,9 @@ class ControllerViewModel(app: Application) : AndroidViewModel(app) {
         }
     }
 
-    private fun startPeer() {
+    private fun startPeer(voice: Boolean) {
         ui.update { it.copy(phase = Phase.NEGOTIATING, message = "Устанавливаем защищённый канал…") }
-        val p = RtcPeer(getApplication(), sig!!, remote, isHost = false, lanOnly = lanOnly, listener = listener(generation))
+        val p = RtcPeer(getApplication(), sig!!, remote, isHost = false, lanOnly = lanOnly, listener = listener(generation), voice = voice)
         peer = p
         viewModelScope.launch {
             delay(25_000)
@@ -135,6 +139,7 @@ class ControllerViewModel(app: Application) : AndroidViewModel(app) {
                 if (token != generation) return@launch
                 when (state) {
                     PeerConnection.PeerConnectionState.DISCONNECTED -> {
+                        ui.value.tools?.microphone(false)
                         ui.update { it.copy(reconnecting = true) }
                         dropJob?.cancel()
                         dropJob = viewModelScope.launch { delay(10_000); fail("Соединение потеряно") }
@@ -150,7 +155,8 @@ class ControllerViewModel(app: Application) : AndroidViewModel(app) {
             viewModelScope.launch {
                 if (token != generation) return@launch
                 val p = peer ?: return@launch
-                ui.update { it.copy(phase = Phase.LIVE, message = null) }
+                if (ui.value.tools != null) return@launch
+                ui.update { it.copy(phase = Phase.LIVE, message = null, tools = p.collaboration()) }
                 setProfile(ui.value.profile)
                 p.startStats { st ->
                     viewModelScope.launch {
@@ -172,7 +178,14 @@ class ControllerViewModel(app: Application) : AndroidViewModel(app) {
                 if (token != generation) return@launch
                 when (msg) {
                     is Access -> ui.update { it.copy(access = msg) }
-                    is Hello -> ui.update { it.copy(device = msg.device, remoteW = msg.w, remoteH = msg.h) }
+                    is com.remotedroid.core.Share -> ui.value.tools?.receive(msg)
+                    is Hello -> {
+                        if ("share-v1" in msg.caps) {
+                            ui.value.tools?.enable()
+                            peer?.send(com.remotedroid.core.Share("ready", "v1"))
+                        }
+                        ui.update { it.copy(device = msg.device, remoteW = msg.w, remoteH = msg.h) }
+                    }
                     is DisplayInfo -> ui.update { it.copy(remoteW = msg.w, remoteH = msg.h) }
                     is ErrorMsg -> ui.update { it.copy(message = msg.text) }
                     else -> Unit
@@ -197,6 +210,7 @@ class ControllerViewModel(app: Application) : AndroidViewModel(app) {
         adaptation.reset()
         dropJob?.cancel()
         remote.takeIf { it.isNotEmpty() }?.let { sig?.send(Sig("bye", to = it)) }
+        ui.value.tools?.close()
         peer?.close(); peer = null
         video.value = null
         sig?.close(); sig = null

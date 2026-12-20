@@ -142,6 +142,7 @@ class RtcPeer(
     private val isHost: Boolean,
     private val lanOnly: Boolean,
     private val listener: Listener,
+    val voice: Boolean = false,
 ) {
     interface Listener {
         fun onConnection(state: PeerConnection.PeerConnectionState)
@@ -161,6 +162,18 @@ class RtcPeer(
     private var statsJob: Job? = null
 
     private val pc: PeerConnection
+    private var audioSource: org.webrtc.AudioSource? = null
+    private var audio: org.webrtc.AudioTrack? = null
+    private var closed = false
+
+    fun microphone(enabled: Boolean): Boolean {
+        val track = audio ?: return false
+        if (closed) return false
+        val allowed = enabled && ctx.checkSelfPermission(android.Manifest.permission.RECORD_AUDIO) ==
+            android.content.pm.PackageManager.PERMISSION_GRANTED
+        pc.setAudioRecording(allowed)
+        return track.setEnabled(allowed) && allowed
+    }
 
     init {
         val cfg = PeerConnection.RTCConfiguration(if (lanOnly) emptyList() else Rtc.iceServers()).apply {
@@ -170,10 +183,23 @@ class RtcPeer(
             rtcpMuxPolicy = PeerConnection.RtcpMuxPolicy.REQUIRE
         }
         pc = factory.createPeerConnection(cfg, observer())!!
+        pc.setAudioPlayout(voice)
+        pc.setAudioRecording(false)
+        if (voice) {
+            val src = factory.createAudioSource(MediaConstraints())
+            audioSource = src
+            audio = factory.createAudioTrack("voice0", src).also {
+                it.setEnabled(false)
+                pc.addTrack(it, listOf("conversation"))
+            }
+        }
         scope.launch { for (s in sigQueue) runCatching { handle(s) } }
     }
 
     // ───────── публичный API ─────────
+
+    fun collaboration(video: ((Boolean) -> Boolean)? = null, changed: () -> Unit = {}) =
+        Collaboration(voice, ::microphone, changed, { send(it) }, video = video)
 
     fun addVideoTrack(track: VideoTrack) {
         pc.addTrack(track, listOf("screen"))
@@ -237,9 +263,14 @@ class RtcPeer(
 
     fun close() {
         statsJob?.cancel()
+        if (closed) return
+        microphone(false)
+        closed = true
         sigQueue.close()
         runCatching { input?.close(); pointer?.close() }
         runCatching { pc.close() }
+        audio?.dispose()
+        audioSource?.dispose()
         scope.cancel()
     }
 

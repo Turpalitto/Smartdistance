@@ -1,0 +1,195 @@
+package com.remotedroid.ui
+
+import android.graphics.Bitmap
+import android.graphics.BitmapFactory
+import android.provider.OpenableColumns
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.*
+import androidx.compose.foundation.gestures.detectDragGestures
+import androidx.compose.foundation.layout.*
+import androidx.compose.material3.*
+import androidx.compose.runtime.*
+import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.StrokeCap
+import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.window.Dialog
+import androidx.compose.ui.window.DialogProperties
+import com.remotedroid.core.*
+import kotlinx.coroutines.*
+import org.webrtc.SurfaceViewRenderer
+import java.io.ByteArrayOutputStream
+
+private fun Collaboration.prepare(board: Boolean, load: () -> Pair<String, ByteArray>) {
+    if (!enabled || transfer != null) return
+    notice = "Подготовка…"
+    scope.launch {
+        try {
+            val (name, data) = withContext(Dispatchers.IO) { load() }
+            if (data.size in 1..FILE_LIMIT) offer(name, data, board)
+            else notice = "Выберите непустой файл до 8 МиБ"
+        } catch (e: CancellationException) { throw e }
+        catch (_: Exception) { notice = "Не удалось прочитать данные. Лимит 8 МиБ" }
+    }
+}
+
+@Composable
+fun SessionTools(c: Collaboration, renderer: SurfaceViewRenderer? = null) {
+    val resolver = LocalContext.current.contentResolver
+    val t = c.transfer
+    var waiting by remember(c) { mutableStateOf(false) }
+    val uiScope = rememberCoroutineScope()
+    var saving by rememberSaveable { mutableStateOf<String?>(null) }
+    val pick = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
+        if (uri != null && uri.scheme == "content") c.prepare(false) {
+            val name = resolver.query(uri, arrayOf(OpenableColumns.DISPLAY_NAME), null, null, null)
+                ?.use { if (it.moveToFirst()) it.getString(0) else null } ?: "document.bin"
+            val output = ByteArrayOutputStream()
+            requireNotNull(resolver.openInputStream(uri)).use { input ->
+                val buffer = ByteArray(16384)
+                while (true) {
+                    val count = input.read(buffer)
+                    if (count < 0) break
+                    require(count > 0 && output.size() + count <= FILE_LIMIT)
+                    output.write(buffer, 0, count)
+                }
+            }
+            name to output.toByteArray()
+        }
+    }
+    val save = rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument("application/octet-stream")) { uri ->
+        val id = saving
+        saving = null
+        val data = id?.let { c.content(it) }
+        if (uri != null && data != null && uri.scheme == "content") c.scope.launch {
+            try {
+                withContext(Dispatchers.IO) { requireNotNull(resolver.openOutputStream(uri)).use { it.write(data) } }
+                if (c.transfer?.id == id) c.cancelTransfer("Файл сохранён")
+            } catch (_: Exception) { c.notice = "Не удалось сохранить файл" }
+        }
+    }
+    Column(Modifier.fillMaxWidth(), horizontalAlignment = Alignment.CenterHorizontally) {
+        if (c.canPause) {
+            TextButton({ c.pause(!c.paused) }) {
+                Text(if (c.paused) "Показ на паузе · Возобновить" else "Приостановить показ")
+            }
+            if (c.paused) Text("Захват продолжается локально. Голос управляется отдельно.", style = MaterialTheme.typography.bodySmall)
+        }
+        Row(Modifier.horizontalScroll(rememberScrollState())) {
+            if (c.voice) TextButton({ c.microphone(!c.mic) }) {
+                Text(if (c.mic) "Выключить микрофон" else "Включить микрофон")
+            }
+            if (c.enabled && t == null) {
+                TextButton({ if (c.pause(true)) pick.launch(arrayOf("*/*")) }) { Text("Файл") }
+                if (renderer != null) TextButton({
+                    waiting = true
+                    uiScope.launch {
+                        val pending = CompletableDeferred<Bitmap>()
+                        val listener = org.webrtc.EglRenderer.FrameListener { pending.complete(it) }
+                        try {
+                            renderer.addFrameListener(listener, 0.5f)
+                            val frame = withTimeoutOrNull(5000) { pending.await() }
+                            if (frame == null) c.notice = "Нет нового кадра. Проверьте показ"
+                            else c.prepare(true) {
+                                val out = ByteArrayOutputStream()
+                                check(frame.compress(Bitmap.CompressFormat.JPEG, 85, out))
+                                "Стоп-кадр.jpg" to out.toByteArray()
+                            }
+                        } finally {
+                            if (!pending.isCompleted) renderer.removeFrameListener(listener)
+                            waiting = false
+                        }
+                    }
+                }, enabled = !waiting) { Text("Стоп-кадр") }
+            }
+        }
+        if (c.notice.isNotBlank()) Text(c.notice, style = MaterialTheme.typography.bodySmall)
+        if (t != null) when (t.stage) {
+            Stage.BOARD -> Board(c, t)
+            Stage.REQUEST, Stage.READY -> AlertDialog(
+                onDismissRequest = { c.cancelTransfer() },
+                title = { Text(when {
+                    t.board -> "Разметить стоп-кадр?"
+                    t.stage == Stage.READY -> "Файл проверен по SHA-256"
+                    else -> "Принять файл?"
+                }) },
+                text = { Text(t.name + " · " + t.size + " байт\n" +
+                    if (t.board) "Оба участника смогут рисовать. Показ экрана продолжится."
+                    else "Открывайте файлы только от знакомых отправителей.") },
+                confirmButton = { TextButton({
+                    if (t.stage == Stage.READY) { if (c.pause(true)) { saving = t.id; save.launch(t.name) } }
+                    else c.accept(t.id)
+                }) { Text(if (t.stage == Stage.READY) "Сохранить" else "Принять") } },
+                dismissButton = { TextButton({ c.cancelTransfer() }) { Text("Отмена") } }
+            )
+            else -> {
+                LinearProgressIndicator(progress = { t.offset.toFloat() / t.size }, modifier = Modifier.fillMaxWidth())
+                TextButton({ c.cancelTransfer() }) {
+                    Text((if (t.stage == Stage.WAIT) "Ждём согласия" else "Передача ${100 * t.offset / t.size}%") + " · Отменить")
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun Board(c: Collaboration, t: Transfer) {
+    val image by produceState<Bitmap?>(null, t.id) {
+        val data = c.content(t.id) ?: return@produceState
+        value = withContext(Dispatchers.Default) {
+            val options = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+            BitmapFactory.decodeByteArray(data, 0, data.size, options)
+            if (options.outMimeType == "image/jpeg" && options.outWidth in 1..4096 &&
+                options.outHeight in 1..4096 && options.outWidth * options.outHeight <= 5000000)
+                BitmapFactory.decodeByteArray(data, 0, data.size) else null
+        }
+        if (value == null && c.transfer?.id == t.id) c.cancelTransfer("Кадр повреждён")
+    }
+    val bitmap = image ?: return
+    Dialog(onDismissRequest = { c.cancelTransfer() }, properties = DialogProperties(usePlatformDefaultWidth = false)) {
+        Column(Modifier.fillMaxSize().background(Color(0xff101722)).safeDrawingPadding(),
+            horizontalAlignment = Alignment.CenterHorizontally) {
+            Text("Стоп-кадр · показ продолжается", color = Color.White, modifier = Modifier.padding(12.dp))
+            Box(Modifier.weight(1f).fillMaxWidth(), contentAlignment = Alignment.Center) {
+                Box(Modifier.aspectRatio(bitmap.width.toFloat() / bitmap.height)) {
+                    Image(bitmap.asImageBitmap(), "Общий кадр", Modifier.fillMaxSize())
+                    val draft = remember(t.id) { mutableStateListOf<Int>() }
+                    Canvas(Modifier.matchParentSize().pointerInput(t.id) {
+                        fun point(p: Offset) {
+                            if (draft.size >= 256) return
+                            draft.add((10000 * p.x / size.width).toInt().coerceIn(0,10000))
+                            draft.add((10000 * p.y / size.height).toInt().coerceIn(0,10000))
+                        }
+                        detectDragGestures(onDragStart = { draft.clear(); point(it) },
+                            onDragCancel = { draft.clear() },
+                            onDragEnd = { c.line(draft.toList()); draft.clear() }) { change, _ ->
+                            change.consume()
+                            point(change.position)
+                        }
+                    }) {
+                        fun stroke(ps: List<Int>, local: Boolean) {
+                            fun at(i: Int) = Offset(size.width * ps[i] / 10000, size.height * ps[i+1] / 10000)
+                            for (i in 2 until ps.size - 1 step 2)
+                                drawLine(if (local) Color(0xff00e0ff) else Color(0xffffb22b),
+                                    at(i-2), at(i), 3.dp.toPx(), StrokeCap.Round)
+                        }
+                        c.lines.forEach { stroke(it.points, it.mine) }
+                        stroke(draft, true)
+                    }
+                }
+            }
+            Text("Ваши линии голубые · ${c.lines.count { it.mine }}/64", color = Color.White)
+            Row {
+                TextButton({ c.undo() }) { Text("Отменить штрих", color = Color.White) }
+                Button({ c.cancelTransfer() }) { Text("Закрыть для обоих") }
+            }
+        }
+    }
+}

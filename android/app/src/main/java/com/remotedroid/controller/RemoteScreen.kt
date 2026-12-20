@@ -237,6 +237,12 @@ fun RemoteScreen(vm: ControllerViewModel, onExit: () -> Unit) {
             }
         }
 
+        ui.tools?.takeIf { it.enabled || it.voice }?.let { tools ->
+            Surface(Modifier.align(Alignment.TopCenter).padding(top = 65.dp, start = 10.dp, end = 10.dp),
+                shape = RoundedCornerShape(18.dp), color = MaterialTheme.colorScheme.surface.copy(alpha = 0.94f)) {
+                com.remotedroid.ui.SessionTools(tools, renderer)
+            }
+        }
         ui.message?.let {
             Text(it, color = Color.White, modifier = Modifier.align(Alignment.BottomCenter).padding(24.dp)
                 .background(Color(0xCC000000), RoundedCornerShape(12.dp)).padding(12.dp))

@@ -10,7 +10,7 @@
 | Приватность | Отзыв управления, итог сеанса | Маски до отправки, пауза, ручная отправка текста |
 | Сеть | Тестовая LAN или собственный WSS и TURN | Публичный PeerJS или собственный сервер и TURN |
 | Видео | Автопрофиль по потерям, задержке, очереди и зависаниям | Передача с обработкой новых кадров |
-| Совместная работа | Пока без этих функций | Рисование поверх показа, голос и файлы |
+| Совместная работа | В режиме просмотра доступны голос, разметка стоп-кадра и файлы до 8 МиБ | Рисование поверх показа, голос и файлы |
 
 См. [развёртывание сервера](infra/README.md) и [результаты замеров](docs/performance.md).
 
@@ -43,6 +43,7 @@ node --test tests/files.test.mjs infra/issuer.test.mjs
 npm run build
 (cd android/signaling-server && npm ci && npm test)
 (cd android && gradle :app:testDebugUnitTest :app:assembleDebug)
+python tests/apk_pages.py android/app/build/outputs/apk/debug/app-debug.apk
 ```
 
 Для локального теста WebRTC установите Python Playwright, Chromium и тестовые зависимости. В трёх терминалах запустите следующие команды из корня проекта.

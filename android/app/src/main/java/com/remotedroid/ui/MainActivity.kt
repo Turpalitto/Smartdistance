@@ -2,6 +2,8 @@ package com.remotedroid.ui
 
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.selection.toggleable
 import androidx.compose.ui.Alignment
@@ -48,6 +50,11 @@ class MainActivity : ComponentActivity() {
         setContent { RemoteDroidTheme { Surface(Modifier.fillMaxSize()) { Root() } } }
     }
 
+    override fun onStop() {
+        vm.ui.value.tools?.microphone(false)
+        super.onStop()
+    }
+
     override fun onNewIntent(intent: Intent) {
         super.onNewIntent(intent)
         handleLink(intent)
@@ -73,19 +80,38 @@ class MainActivity : ComponentActivity() {
         val camPerm = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { scanning = it }
         var ticket by rememberSaveable { mutableStateOf<String?>(null) }
         var grant by rememberSaveable { mutableStateOf(false) }
+        var voiceTicket by rememberSaveable { mutableStateOf<String?>(null) }
+        var target by remember { mutableStateOf<com.remotedroid.controller.Target?>(null) }
+        var consentFor by remember { mutableStateOf<String?>(null) }
+        val hostMic = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { allowed ->
+            voiceTicket = consentFor?.takeIf { allowed && it == HostService.ui.value.ticket }
+            consentFor = null
+        }
+        val callerMic = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { allowed ->
+            val selected = target
+            target = null
+            if (selected != null && !HostService.ui.value.running) vm.connect(selected, allowed)
+        }
+        if (target != null) AlertDialog(
+            onDismissRequest = { target = null },
+            title = { Text("Подключиться с голосом?") },
+            text = { Text("Владелец тоже должен разрешить разговор. Микрофон включается отдельной кнопкой в сеансе. Без разрешения продолжим без голоса.") },
+            confirmButton = { TextButton({ callerMic.launch(Manifest.permission.RECORD_AUDIO) }) { Text("С голосом") } },
+            dismissButton = { TextButton({ target?.let(vm::connect); target = null }) { Text("Без голоса") } }
+        )
         val projection = rememberLauncherForActivityResult(ActivityResultContracts.StartActivityForResult()) { r ->
             val data = r.data
             val original = ticket
             ticket = null
             if (original != null && original == HostService.ui.value.ticket) {
-                if (r.resultCode == RESULT_OK && data != null) HostService.accept(this, data, original, grant)
+                if (r.resultCode == RESULT_OK && data != null) HostService.accept(this, data, original, grant, voiceTicket == original)
                 else HostService.reject(this, original)
             }
         }
 
         val actions = remember {
             HomeActions(
-                connect = vm::connect,
+                connect = { target = it },
                 cancel = { vm.disconnect() },
                 scanQr = { camPerm.launch(Manifest.permission.CAMERA) },
                 startHost = {
@@ -113,21 +139,34 @@ class MainActivity : ComponentActivity() {
         // Согласие владельца Host: без него экран не отдаётся никогда
         host.requestFrom?.let { who ->
             val request = host.ticket ?: return@let
+            val voice = voiceTicket == request
             var assist by remember(request) { mutableStateOf(false) }
             AlertDialog(
                 onDismissRequest = { HostService.reject(this, request) },
                 title = { Text("Показать экран?") },
                 text = {
-                    Column {
+                    Column(Modifier.verticalScroll(rememberScrollState())) {
                         Text("«$who» увидит содержимое экрана, включая уведомления. Имя указал собеседник. Подтверждайте только знакомые запросы.")
                         if (a11y) {
-                            Row(Modifier.toggleable(assist) { assist = it }, verticalAlignment = Alignment.CenterVertically) {
+                            Row(Modifier.toggleable(assist) { assist = it; if (it) voiceTicket = null }, verticalAlignment = Alignment.CenterVertically) {
                                 Checkbox(checked = assist, onCheckedChange = null)
                                 Text("Временное управление")
                             }
                             Text("Разрешить до 5 жестов или команд навигации за 60 секунд по всему телефону. Затем останется просмотр.")
                         }
-                        Text("Автообмен буфером выключен.")
+                        if (host.voiceRequested && !assist) {
+                            Row(Modifier.toggleable(voice) {
+                                if (it) {
+                                    consentFor = request
+                                    hostMic.launch(Manifest.permission.RECORD_AUDIO)
+                                } else voiceTicket = null
+                            }, verticalAlignment = Alignment.CenterVertically) {
+                                Checkbox(checked = voice, onCheckedChange = null)
+                                Text("Разрешить разговор")
+                            }
+                            Text("Микрофон включается отдельно и работает во время показа в других приложениях.")
+                        }
+                        Text(if (assist) "Голос и файлы недоступны при управлении." else "Автообмен буфером выключен.")
                     }
                 },
                 confirmButton = {

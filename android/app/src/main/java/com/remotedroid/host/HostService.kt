@@ -57,6 +57,8 @@ import java.security.SecureRandom
 data class Receipt(val seconds: Long, val actions: Int, val reason: String)
 
 data class HostUi(
+    val tools: com.remotedroid.core.Collaboration? = null,
+    val voiceRequested: Boolean = false,
     val receipt: Receipt? = null,
     val running: Boolean = false,
     val id: String? = null,
@@ -97,12 +99,12 @@ class HostService : Service() {
         fun reject(c: Context, ticket: String?) = c.startService(Intent(c, HostService::class.java).setAction(ACTION_REJECT).putExtra("ticket", ticket))
         fun revoke(c: Context) = c.startService(Intent(c, HostService::class.java).setAction(ACTION_REVOKE))
         fun endSession(c: Context) = c.startService(Intent(c, HostService::class.java).setAction(ACTION_END))
-        fun accept(c: Context, projection: Intent, ticket: String, assist: Boolean) = c.startService(
-            Intent(c, HostService::class.java).setAction(ACTION_ACCEPT).putExtra(EXTRA_PROJECTION, projection).putExtra("ticket", ticket).putExtra("assist", assist)
+        fun accept(c: Context, projection: Intent, ticket: String, assist: Boolean, voice: Boolean) = c.startService(
+            Intent(c, HostService::class.java).setAction(ACTION_ACCEPT).putExtra(EXTRA_PROJECTION, projection).putExtra("ticket", ticket).putExtra("assist", assist).putExtra("voice", voice)
         )
     }
 
-    private data class Pending(val via: Signaling, val from: String, val name: String, val ticket: String = java.util.UUID.randomUUID().toString())
+    private data class Pending(val via: Signaling, val from: String, val name: String, val voice: Boolean, val ticket: String = java.util.UUID.randomUUID().toString())
 
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
     private var cloud: WsSignaling? = null
@@ -140,12 +142,13 @@ class HostService : Service() {
                 @Suppress("DEPRECATION")
                 val data = intent.getParcelableExtra<Intent>(EXTRA_PROJECTION)
                 if (pending != null && pending?.ticket == intent.getStringExtra("ticket")) {
-                    if (data != null) runCatching { startSession(data, intent.getBooleanExtra("assist", false)) }
+                    if (data != null) runCatching { startSession(data, intent.getBooleanExtra("assist", false), intent.getBooleanExtra("voice", false)) }
                         .onFailure { endSession("Не удалось начать показ экрана") }
                     else rejectPending()
                 }
             }
             ACTION_REJECT -> if (pending?.ticket == intent.getStringExtra("ticket")) rejectPending()
+            "com.remotedroid.MUTE" -> ui.value.tools?.microphone(false)
             ACTION_REVOKE -> revokeInput()
             ACTION_END -> endSession("Отключено владельцем")
             ACTION_STOP -> shutdown()
@@ -219,10 +222,10 @@ class HostService : Service() {
         }
         failedTries.remove(sender)
         val name = s.name?.filter { it.isLetterOrDigit() || it in " .-_" }?.take(40)?.takeIf { it.isNotBlank() } ?: "Неизвестное устройство"
-        val request = Pending(from, sender, name)
+        val request = Pending(from, sender, name, s.voice)
         pending = request
         scope.launch { delay(45_000); if (pending === request) rejectPending() }
-        ui.update { it.copy(requestFrom = name, ticket = request.ticket) }
+        ui.update { it.copy(requestFrom = name, ticket = request.ticket, voiceRequested = s.voice) }
         showRequestNotification(name)
     }
 
@@ -235,17 +238,19 @@ class HostService : Service() {
 
     // ───────── сессия ─────────
 
-    private fun startSession(projection: Intent, assist: Boolean) {
+    private fun startSession(projection: Intent, assist: Boolean, consent: Boolean) {
         val p = pending ?: return
+        val voice = p.voice && consent && !assist &&
+            checkSelfPermission(android.Manifest.permission.RECORD_AUDIO) == android.content.pm.PackageManager.PERMISSION_GRANTED
         session = p
         startedAt = SystemClock.elapsedRealtime()
         pending = null
         getSystemService(NotificationManager::class.java).cancel(NID + 1)
-        foreground(listening = false) // теперь можно тип mediaProjection
+        foreground(listening = false, microphone = voice) // теперь можно тип mediaProjection
 
         via = p.via; remoteId = p.from; peerName = p.name
         val factory = Rtc.factory(this)
-        val rtc = RtcPeer(this, p.via, p.from, isHost = true, lanOnly = p.via is LanServer, listener = hostListener(p, assist))
+        val rtc = RtcPeer(this, p.via, p.from, isHost = true, lanOnly = p.via is LanServer, listener = hostListener(p, assist), voice = voice)
         peer = rtc
 
         // захват экрана
@@ -260,7 +265,7 @@ class HostService : Service() {
         val t = factory.createVideoTrack("screen0", src).also { track = it }
         rtc.addVideoTrack(t)
 
-        p.via.send(Sig("accepted", to = p.from))
+        p.via.send(Sig("accepted", to = p.from, voice = voice))
         ui.update { it.copy(ticket = null, requestFrom = null, streamingWith = p.name, notice = null) }
         updateNotification()
 
@@ -308,6 +313,7 @@ class HostService : Service() {
                 when (state) {
                     PeerConnection.PeerConnectionState.CONNECTED -> dropJob?.cancel()
                     PeerConnection.PeerConnectionState.DISCONNECTED -> {
+                        ui.value.tools?.microphone(false)
                         revokeInput()
                         dropJob?.cancel()
                         dropJob = scope.launch { delay(8_000); endSession("Связь потеряна") }
@@ -324,7 +330,16 @@ class HostService : Service() {
                 if (session !== owner || budget != null) return@launch
                 val rtc = peer ?: return@launch
                 budget = ActionBudget(assist && RemoteControlService.instance != null, SystemClock::elapsedRealtime)
-                rtc.send(Hello(Build.MODEL, Build.VERSION.SDK_INT, capW, capH, rotation(), listOf("access-v1")))
+                val caps = mutableListOf("access-v1")
+                if (!assist) {
+                    caps.add("share-v1")
+                    val tools = rtc.collaboration(video = { show ->
+                        session === owner && track?.setEnabled(show) == true
+                    }) { updateNotification() }
+                    ui.update { it.copy(tools = tools) }
+
+                }
+                rtc.send(Hello(Build.MODEL, Build.VERSION.SDK_INT, capW, capH, rotation(), caps))
                 publishAccess(true)
                 timer = scope.launch {
                     while (ui.value.access.seconds > 0) {
@@ -341,6 +356,8 @@ class HostService : Service() {
                 if (session !== owner) return@launch
                 val rtc = peer ?: return@launch
                 when (msg) {
+                    is com.remotedroid.core.Share -> if (msg.op == "ready" && msg.id == "v1")
+                        ui.value.tools?.enable() else ui.value.tools?.receive(msg)
                     is Quality -> if (msg.kbps in 300..12000 && msg.fps in 10..60 && msg.scale in 1f..3f) rtc.applyQuality(msg)
                     is Ping -> rtc.send(Pong(msg.ts))
                     else -> {
@@ -368,6 +385,7 @@ class HostService : Service() {
         RemoteControlService.instance?.injector?.cancel()
         dropJob?.cancel(); watchJob?.cancel()
         remoteId?.let { via?.send(Sig("bye", to = it)) }
+        ui.value.tools?.close()
         peer?.close(); peer = null
         runCatching { capturer?.stopCapture() }; capturer?.dispose(); capturer = null
         track?.dispose(); track = null
@@ -378,7 +396,7 @@ class HostService : Service() {
         pass = newPass() // одноразовый пароль сгорает после сессии
         val duration = (SystemClock.elapsedRealtime() - startedAt) / 1000
         ui.update {
-            it.copy(streamingWith = null, access = Access(), ticket = null, requestFrom = null,
+            it.copy(tools = null, streamingWith = null, access = Access(), ticket = null, requestFrom = null,
                 pass = pass, stats = LinkStats(), notice = reason, receipt = Receipt(duration, used, reason))
         }
         if (ui.value.running) foreground(listening = true)
@@ -403,12 +421,13 @@ class HostService : Service() {
 
     // ───────── уведомления ─────────
 
-    private fun foreground(listening: Boolean) {
+    private fun foreground(listening: Boolean, microphone: Boolean = false) {
         ensureChannel()
         val type = when {
             Build.VERSION.SDK_INT < 29 -> 0
             listening -> if (Build.VERSION.SDK_INT >= 34) ServiceInfo.FOREGROUND_SERVICE_TYPE_SPECIAL_USE else 0
-            else -> ServiceInfo.FOREGROUND_SERVICE_TYPE_MEDIA_PROJECTION
+            else -> ServiceInfo.FOREGROUND_SERVICE_TYPE_MEDIA_PROJECTION or
+                (if (Build.VERSION.SDK_INT >= 30 && microphone) ServiceInfo.FOREGROUND_SERVICE_TYPE_MICROPHONE else 0)
         }
         ServiceCompat.startForeground(this, NID, buildNotification(listening), type)
     }
@@ -421,10 +440,20 @@ class HostService : Service() {
             PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT)
         val open = PendingIntent.getActivity(this, 0, Intent(this, MainActivity::class.java),
             PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT)
+        val mute = PendingIntent.getService(this, 3,
+            Intent(this, HostService::class.java).setAction("com.remotedroid.MUTE"),
+            PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT)
+        val tools = ui.value.tools
+        val message = buildList {
+            if (tools?.mic == true) add("Микрофон включён")
+            if (tools?.transfer?.stage == com.remotedroid.core.Stage.REQUEST) add("Откройте запрос обмена")
+            if (isEmpty()) add("Сессия с «$peerName»")
+        }.joinToString(" · ")
         return NotificationCompat.Builder(this, CH)
             .setSmallIcon(android.R.drawable.ic_menu_view)
-            .setContentTitle(if (listening) "Smartdistance ожидает подключений" else if (ui.value.access.seconds > 0) "Удалённое управление" else "Идёт показ экрана")
-            .setContentText(if (listening) "Пароль и ID — в приложении" else "Сессия с «$peerName»")
+            .setContentTitle(if (listening) "Smartdistance ожидает подключений" else if (ui.value.access.seconds > 0) "Удалённое управление" else if (ui.value.tools?.paused == true) "Передача видео на паузе" else "Идёт показ экрана")
+            .setContentText(if (listening) "Пароль и ID — в приложении" else message)
+            .apply { if (tools?.mic == true) addAction(0, "Выключить микрофон", mute) }
             .setOngoing(true)
             .setContentIntent(open)
             .setPriority(NotificationCompat.PRIORITY_HIGH)
