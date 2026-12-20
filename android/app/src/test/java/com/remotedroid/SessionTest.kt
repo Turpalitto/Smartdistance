@@ -25,15 +25,16 @@ class SessionTest {
         assertEquals(0, grant.used)
     }
 
-    @Test fun lastGestureCountsOnceAndCanFinish() {
+    @Test fun gesturesCountOnceWithoutInterruptingTheMinute() {
         repeat(4) { assertTrue(grant.admit(home)) }
         assertFalse(grant.admit(Touch(TouchAction.MOVE, 0f, 0f)))
         assertTrue(grant.admit(Touch(TouchAction.DOWN, 0f, 0f)))
         repeat(100) { assertTrue(grant.admit(Touch(TouchAction.MOVE, .5f, .5f))) }
         assertFalse(grant.admit(home))
         assertTrue(grant.admit(Touch(TouchAction.UP, .5f, .5f)))
-        assertFalse(grant.admit(home))
-        assertEquals(Access(), grant.status())
+        assertEquals(5, grant.used)
+        assertTrue(grant.admit(home))
+        assertEquals(60, grant.status().seconds)
     }
 
     @Test fun timeoutIndependentOfDisplayRefresh() {
@@ -64,7 +65,10 @@ class SessionTest {
         val first = ActionBudget(true, "first") { time }
         val command = home.copy(grant = "first")
         assertFalse(first.consumeRenewal("first"))
-        repeat(5) { assertTrue(first.admit(command)) }
+        repeat(30) {
+            assertTrue(first.admit(command))
+            time += 2000
+        }
         assertFalse(first.admit(command))
         assertNull(first.renewalTicket())
         time += 1999
@@ -119,5 +123,33 @@ class SessionTest {
         assertEquals("a", b.renewalTicket())
         b.revoke()
         assertFalse(b.consumeRenewal("a"))
+    }
+
+    @Test fun activeMinuteDoesNotExtendWithUse() {
+        val b = ActionBudget(true, "local") { time }
+        repeat(60) { index ->
+            val access = b.status()
+            assertEquals(60 - index, access.seconds)
+            assertFalse(access.label.contains("действий"))
+            assertEquals(access, decodeMsg(access.encode()))
+            assertTrue(b.admit(home.copy(grant = "local")))
+            assertFalse(b.consumeRenewal("local"))
+            time += 1000
+        }
+        assertEquals(60, b.used)
+        assertFalse(b.admit(home.copy(grant = "local")))
+        assertEquals(Access(), b.status())
+    }
+
+    @Test fun manualStopImmediatelyEndsBusySession() {
+        val b = ActionBudget(true, "local") { time }
+        repeat(8) {
+            assertTrue(b.admit(home.copy(grant = "local")))
+            time += 500
+        }
+        b.revoke()
+        assertFalse(b.admit(home.copy(grant = "local")))
+        assertNull(b.renewalTicket())
+        assertEquals(Access(), b.status())
     }
 }

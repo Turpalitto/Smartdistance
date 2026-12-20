@@ -36,8 +36,8 @@ class ActionBudget(allowed: Boolean, private val grant: String = "", private val
 
     fun status(): Access {
         val left = deadline - now()
-        if (left <= 0 || (used == 5 && !touching)) return Access()
-        return Access(((left + 999) / 1000).toInt(), 5 - used, grant)
+        if (left <= 0) return Access()
+        return Access(((left + 999) / 1000).toInt(), grant = grant)
     }
 
     fun admit(m: Msg): Boolean {
@@ -69,7 +69,7 @@ class ActionBudget(allowed: Boolean, private val grant: String = "", private val
                 else -> return false
             }
         }
-        if (touching || used >= 5) return false
+        if (touching) return false
         val valid = when (m) {
             is Touch -> true
             is Global -> m.action in listOf(GlobalAction.BACK, GlobalAction.HOME, GlobalAction.RECENTS)

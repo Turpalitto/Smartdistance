@@ -96,5 +96,6 @@ enum class Profile(val kbps: Int, val fps: Int, val scale: Float) {
 @Serializable @SerialName("access")
 data class Access(val seconds: Int = 0, val remaining: Int = 0, val grant: String = "") : Msg {
     val label: String get() = if (seconds == 0) "Только просмотр"
-        else "Управление · $seconds с · осталось действий $remaining"
+        else if (remaining > 0) "Управление · $seconds с · осталось действий $remaining"
+        else "Управление · осталось $seconds с"
 }

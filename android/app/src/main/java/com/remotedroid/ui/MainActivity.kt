@@ -4,10 +4,13 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.rememberScrollState
-import androidx.compose.foundation.layout.Row
-import androidx.compose.foundation.selection.toggleable
-import androidx.compose.ui.Alignment
-import androidx.compose.material3.Checkbox
+import androidx.compose.material3.Button
+import androidx.compose.material3.OutlinedButton
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.ui.unit.dp
+import android.content.pm.PackageManager
+import com.remotedroid.BuildConfig
 import android.Manifest
 import android.content.Intent
 import android.media.projection.MediaProjectionManager
@@ -43,6 +46,12 @@ import com.remotedroid.host.Control
 
 class MainActivity : ComponentActivity() {
     private val vm: ControllerViewModel by viewModels()
+    private fun allowed(permission: String) = checkSelfPermission(permission) == PackageManager.PERMISSION_GRANTED
+    private var resumed by mutableStateOf(0)
+    override fun onResume() {
+        super.onResume()
+        resumed++
+    }
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -76,29 +85,18 @@ class MainActivity : ComponentActivity() {
         val a11y by Control.enabled.collectAsState()
         var scanning by remember { mutableStateOf(false) }
 
+        val preferences = remember { getSharedPreferences("permission_choices", MODE_PRIVATE) }
         val notifPerm = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { HostService.start(this) }
         val camPerm = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { scanning = it }
         var ticket by rememberSaveable { mutableStateOf<String?>(null) }
         var grant by rememberSaveable { mutableStateOf(false) }
         var voiceTicket by rememberSaveable { mutableStateOf<String?>(null) }
         var target by remember { mutableStateOf<com.remotedroid.controller.Target?>(null) }
-        var consentFor by remember { mutableStateOf<String?>(null) }
-        val hostMic = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { allowed ->
-            voiceTicket = consentFor?.takeIf { allowed && it == HostService.ui.value.ticket }
-            consentFor = null
-        }
         val callerMic = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { allowed ->
             val selected = target
             target = null
             if (selected != null && !HostService.ui.value.running) vm.connect(selected, allowed)
         }
-        if (target != null) AlertDialog(
-            onDismissRequest = { target = null },
-            title = { Text("Подключиться с голосом?") },
-            text = { Text("Владелец тоже должен разрешить разговор. Микрофон включается отдельной кнопкой в сеансе. Без разрешения продолжим без голоса.") },
-            confirmButton = { TextButton({ callerMic.launch(Manifest.permission.RECORD_AUDIO) }) { Text("С голосом") } },
-            dismissButton = { TextButton({ target?.let(vm::connect); target = null }) { Text("Без голоса") } }
-        )
         val projection = rememberLauncherForActivityResult(ActivityResultContracts.StartActivityForResult()) { r ->
             val data = r.data
             val original = ticket
@@ -107,6 +105,26 @@ class MainActivity : ComponentActivity() {
                 if (r.resultCode == RESULT_OK && data != null) HostService.accept(this, data, original, grant, voiceTicket == original)
                 else HostService.reject(this, original)
             }
+        }
+
+        fun requestScreen(request: String, control: Boolean, voice: Boolean) {
+            if (ticket != null || request != HostService.ui.value.ticket) return
+            if (control && (!BuildConfig.ASSISTED || !Control.enabled.value || !HostService.canShowControls(this))) return
+            ticket = request
+            grant = control
+            voiceTicket = request.takeIf { voice && !control && allowed(Manifest.permission.RECORD_AUDIO) }
+            val manager = getSystemService(MediaProjectionManager::class.java)
+            val capture = if (grant && Build.VERSION.SDK_INT >= 34) {
+                manager.createScreenCaptureIntent(MediaProjectionConfig.createConfigForDefaultDisplay())
+            } else manager.createScreenCaptureIntent()
+            projection.launch(capture)
+        }
+
+        var consentFor by rememberSaveable { mutableStateOf<String?>(null) }
+        val hostMic = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
+            val request = consentFor
+            consentFor = null
+            if (granted && request != null) requestScreen(request, false, true)
         }
 
         var disclosure by remember { mutableStateOf(false) }
@@ -123,13 +141,27 @@ class MainActivity : ComponentActivity() {
 
         val actions = remember {
             HomeActions(
-                connect = { target = it },
+                connect = { selected, voice ->
+                    if (!voice || allowed(Manifest.permission.RECORD_AUDIO)) vm.connect(selected, voice)
+                    else if (target == null) {
+                        target = selected
+                        callerMic.launch(Manifest.permission.RECORD_AUDIO)
+                    }
+                },
                 cancel = { vm.disconnect() },
-                scanQr = { camPerm.launch(Manifest.permission.CAMERA) },
+                scanQr = { if (allowed(Manifest.permission.CAMERA)) scanning = true else camPerm.launch(Manifest.permission.CAMERA) },
                 startHost = {
-                    if (Build.VERSION.SDK_INT >= 33) notifPerm.launch(Manifest.permission.POST_NOTIFICATIONS) else HostService.start(this)
+                    if (Build.VERSION.SDK_INT >= 33 && !allowed(Manifest.permission.POST_NOTIFICATIONS) &&
+                        !preferences.getBoolean("asked_notifications", false)) {
+                        preferences.edit().putBoolean("asked_notifications", true).apply()
+                        notifPerm.launch(Manifest.permission.POST_NOTIFICATIONS)
+                    } else HostService.start(this)
                 },
                 stopHost = { HostService.stop(this) },
+                openNotifications = {
+                    startActivity(Intent(Settings.ACTION_APP_NOTIFICATION_SETTINGS)
+                        .putExtra(Settings.EXTRA_APP_PACKAGE, packageName))
+                },
                 openAccessibility = { if (com.remotedroid.BuildConfig.ASSISTED) disclosure = true },
                 revoke = { HostService.revoke(this) },
                 endSession = { HostService.endSession(this) },
@@ -144,58 +176,49 @@ class MainActivity : ComponentActivity() {
                     scanning = false
                     Invite.parse(Uri.parse(text))?.let(vm::connect)
                 })
-                else -> HomeScreen(ctl, host, a11y, actions)
+                else -> HomeScreen(ctl, host, a11y, actions, remember(host.running, resumed) {
+                    host.running && HostService.canShowControls(this)
+                })
             }
         }
 
         // Согласие владельца Host: без него экран не отдаётся никогда
         host.requestFrom?.let { who ->
             val request = host.ticket ?: return@let
-            val voice = voiceTicket == request
-            val canControl = a11y && HostService.canShowControls(this)
-            var assist by remember(request, canControl) { mutableStateOf(false) }
+            val canControl = remember(request, a11y, resumed) {
+                BuildConfig.ASSISTED && a11y && HostService.canShowControls(this)
+            }
+            val ready = ticket == null && consentFor == null
             AlertDialog(
                 onDismissRequest = { HostService.reject(this, request) },
-                title = { Text("Показать экран?") },
+                title = { Text("Запрос от «$who»") },
                 text = {
-                    Column(Modifier.verticalScroll(rememberScrollState())) {
-                        Text("«$who» увидит содержимое экрана, включая уведомления. Имя указал собеседник. Подтверждайте только знакомые запросы.")
-                        if (a11y && !canControl) Text("Для управления нужны уведомления сеанса с кнопкой отключения. Сейчас доступен просмотр.")
+                    Column(Modifier.verticalScroll(rememberScrollState()),
+                        verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                        Text("Помощник увидит экран и уведомления. Имя указал собеседник. Подтверждайте только знакомые запросы.")
                         if (canControl) {
-                            Row(Modifier.toggleable(assist) { assist = it; if (it) voiceTicket = null }, verticalAlignment = Alignment.CenterVertically) {
-                                Checkbox(checked = assist, onCheckedChange = null)
-                                Text("Временное управление")
-                            }
-                            Text("Разрешить до 5 жестов или команд навигации за 60 секунд по всему телефону. После этого останется просмотр. Только вы сможете выдать новое разрешение.")
+                            Text("Управление разрешает касания, свайпы, масштабирование и навигацию по всему телефону. Через минуту останется просмотр. Голос и файлы при управлении отключены.")
+                            OutlinedButton({ requestScreen(request, true, false) }, enabled = ready,
+                                modifier = Modifier.fillMaxWidth()) { Text("Управление на 1 минуту") }
+                        } else if (BuildConfig.ASSISTED) {
+                            Text(if (!a11y) "Для управления сначала настройте службу в разделе «Получить помощь»."
+                                 else "Для управления нужны уведомления сеанса с кнопкой отключения.")
                         }
-                        if (host.voiceRequested && !assist) {
-                            Row(Modifier.toggleable(voice) {
-                                if (it) {
+                        Button({ requestScreen(request, false, false) }, enabled = ready,
+                            modifier = Modifier.fillMaxWidth()) { Text("Только просмотр") }
+                        if (host.voiceRequested) {
+                            OutlinedButton({
+                                if (allowed(Manifest.permission.RECORD_AUDIO)) requestScreen(request, false, true)
+                                else {
                                     consentFor = request
                                     hostMic.launch(Manifest.permission.RECORD_AUDIO)
-                                } else voiceTicket = null
-                            }, verticalAlignment = Alignment.CenterVertically) {
-                                Checkbox(checked = voice, onCheckedChange = null)
-                                Text("Разрешить разговор")
-                            }
-                            Text("Микрофон включается отдельно и работает во время показа в других приложениях.")
+                                }
+                            }, enabled = ready, modifier = Modifier.fillMaxWidth()) { Text("Просмотр с голосом") }
+                            Text("Микрофон включается вручную в сеансе.")
                         }
-                        Text(if (assist) "Голос и файлы недоступны при управлении." else "Автообмен буфером выключен.")
                     }
                 },
-                confirmButton = {
-                    TextButton({
-                        if (ticket != null) return@TextButton
-                        ticket = request
-                        grant = assist && canControl && HostService.canShowControls(this)
-                        val manager = getSystemService(MediaProjectionManager::class.java)
-                        val capture = if (grant && Build.VERSION.SDK_INT >= 34) {
-                            manager.createScreenCaptureIntent(MediaProjectionConfig.createConfigForDefaultDisplay())
-                        } else manager.createScreenCaptureIntent()
-                        projection.launch(capture)
-                    }, enabled = ticket == null) { Text(if (assist && canControl) "Дать управление" else "Только просмотр") }
-                },
-                dismissButton = { TextButton({ HostService.reject(this, request) }) { Text("Отклонить") } },
+                confirmButton = { TextButton({ HostService.reject(this, request) }) { Text("Отклонить") } },
             )
         }
     }

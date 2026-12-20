@@ -69,11 +69,12 @@ import com.remotedroid.core.LanHost
 import com.remotedroid.host.HostUi
 
 class HomeActions(
-    val connect: (Target) -> Unit,
+    val connect: (Target, Boolean) -> Unit,
     val cancel: () -> Unit,
     val scanQr: () -> Unit,
     val startHost: () -> Unit,
     val stopHost: () -> Unit,
+    val openNotifications: () -> Unit,
     val openAccessibility: () -> Unit,
     val revoke: () -> Unit,
     val endSession: () -> Unit,
@@ -81,7 +82,7 @@ class HomeActions(
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-fun HomeScreen(ctl: CtlUi, host: HostUi, a11y: Boolean, actions: HomeActions) {
+fun HomeScreen(ctl: CtlUi, host: HostUi, a11y: Boolean, actions: HomeActions, notifications: Boolean) {
     var tab by remember { mutableIntStateOf(0) }
     LaunchedEffect(host.running) { if (host.running) tab = 1 }
     val snack = remember { SnackbarHostState() }
@@ -105,7 +106,7 @@ fun HomeScreen(ctl: CtlUi, host: HostUi, a11y: Boolean, actions: HomeActions) {
                     val dir = if (targetState > initialState) 1 else -1
                     (slideInHorizontally { it * dir / 3 } + fadeIn()) togetherWith (slideOutHorizontally { -it * dir / 3 } + fadeOut())
                 },
-            ) { t -> if (t == 0) ControllerTab(ctl, actions) else HostTab(host, a11y, actions) }
+            ) { t -> if (t == 0) ControllerTab(ctl, actions) else HostTab(host, a11y, actions, notifications) }
         }
     }
 }
@@ -118,6 +119,8 @@ private fun ControllerTab(ctl: CtlUi, a: HomeActions) {
     var method by remember { mutableIntStateOf(if (BuildConfig.SIGNALING_URL.isEmpty()) 1 else 0) }
     var id by remember { mutableStateOf("") }
     var pass by remember { mutableStateOf("") }
+    var withVoice by remember { mutableStateOf(false) }
+    fun connect(target: Target) = a.connect(target, withVoice)
     var ip by remember { mutableStateOf("") }
     val found by remember(method) { if (method == 1) LanDiscovery(ctx).discover() else kotlinx.coroutines.flow.emptyFlow() }.collectAsState(emptyList())
     val busy = ctl.phase in setOf(Phase.CONNECTING, Phase.WAITING_CONSENT, Phase.NEGOTIATING)
@@ -129,6 +132,10 @@ private fun ControllerTab(ctl: CtlUi, a: HomeActions) {
             }
         }
 
+        if (method != 3 && !busy) {
+            FilterChip(selected = withVoice, onClick = { withVoice = !withVoice },
+                label = { Text(if (withVoice) "С голосом · только просмотр" else "Добавить голос") })
+        }
         Column(Modifier.animateContentSize(), verticalArrangement = Arrangement.spacedBy(12.dp)) {
             when (method) {
                 0 -> if (BuildConfig.SIGNALING_URL.isEmpty()) {
@@ -137,7 +144,7 @@ private fun ControllerTab(ctl: CtlUi, a: HomeActions) {
                     OutlinedTextField(id, { id = it.filter(Char::isDigit).take(9) }, label = { Text("ID устройства") },
                         keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number), singleLine = true, modifier = Modifier.fillMaxWidth())
                     PassField(pass) { pass = it }
-                    Button({ a.connect(Target.Cloud(id, pass)) }, enabled = !busy && id.length >= 9 && pass.length == 6, modifier = Modifier.fillMaxWidth()) { Text("Подключиться") }
+                    Button({ connect(Target.Cloud(id, pass)) }, enabled = !busy && id.length >= 9 && pass.length == 6, modifier = Modifier.fillMaxWidth()) { Text("Подключиться") }
                 }
                 1 -> {
                     Text("Устройства в доверенной сети Wi-Fi", color = MaterialTheme.colorScheme.onSurfaceVariant)
@@ -145,14 +152,14 @@ private fun ControllerTab(ctl: CtlUi, a: HomeActions) {
                     if (found.isEmpty()) Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
                         CircularProgressIndicator(Modifier.size(18.dp), strokeWidth = 2.dp); Text("Ищем…")
                     }
-                    found.forEach { h -> LanRow(h, enabled = !busy && pass.length == 6) { a.connect(Target.Lan(h.host, h.port, pass)) } }
+                    found.forEach { h -> LanRow(h, enabled = !busy && pass.length == 6) { connect(Target.Lan(h.host, h.port, pass)) } }
                 }
                 2 -> {
                     Text("Точка доступа / Wi-Fi Direct: введите адрес Host (показан в его приложении)", color = MaterialTheme.colorScheme.onSurfaceVariant)
                     OutlinedTextField(ip, { ip = it.trim() }, label = { Text("192.168.43.1:48620") }, singleLine = true, modifier = Modifier.fillMaxWidth())
                     PassField(pass) { pass = it }
                     Button({
-                        a.connect(Target.Lan(ip.substringBefore(':'), ip.substringAfter(':', "48620").toIntOrNull() ?: 48620, pass))
+                        connect(Target.Lan(ip.substringBefore(':'), ip.substringAfter(':', "48620").toIntOrNull() ?: 48620, pass))
                     }, enabled = !busy && ip.isNotBlank() && pass.length == 6, modifier = Modifier.fillMaxWidth()) { Text("Подключиться") }
                 }
                 3 -> Button(a.scanQr, enabled = !busy, modifier = Modifier.fillMaxWidth().height(56.dp)) { Text("Сканировать QR-код") }
@@ -188,7 +195,7 @@ private fun LanRow(h: LanHost, enabled: Boolean, onClick: () -> Unit) {
 // ───────────────────────── Host ─────────────────────────
 
 @Composable
-private fun HostTab(host: HostUi, a11y: Boolean, a: HomeActions) {
+private fun HostTab(host: HostUi, a11y: Boolean, a: HomeActions, notifications: Boolean) {
     val ctx = LocalContext.current
     val qr = remember(host.id, host.pass, host.lanAddr, host.streamingWith) {
         if (host.running && host.streamingWith == null && (host.id != null || host.lanAddr != null)) qrBitmap(Invite.build(BuildConfig.SIGNALING_URL, host.id, host.pass, host.lanAddr)) else null
@@ -211,7 +218,7 @@ private fun HostTab(host: HostUi, a11y: Boolean, a: HomeActions) {
                             OutlinedButton({ confirm = true }) { Text("Снова разрешить управление") }
                             if (confirm) AlertDialog(
                                 onDismissRequest = { confirm = false },
-                                title = { Text("Ещё 5 действий?") },
+                                title = { Text("Ещё минута управления?") },
                                 text = { Text("«$who» сможет снова нажимать и выполнять жесты на всём телефоне до 60 секунд. Не разрешайте доступ по просьбе незнакомого человека.") },
                                 confirmButton = { TextButton({
                                     confirm = false
@@ -244,7 +251,7 @@ private fun HostTab(host: HostUi, a11y: Boolean, a: HomeActions) {
                 Column(Modifier.padding(20.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                     if (!host.running) {
                         Text(if (BuildConfig.ASSISTED) "Разрешить удалённый доступ к этому телефону" else "Показать экран без управления", fontWeight = FontWeight.SemiBold, fontSize = 18.sp)
-                        Text(if (BuildConfig.ASSISTED) "Сначала вы увидите запрос. Для управления можно отдельно дать 5 действий на минуту. Локальный режим предназначен только для доверенного Wi-Fi." else "Собеседник сможет видеть экран только после вашего подтверждения. Удалённые нажатия недоступны. Используйте доверенную сеть Wi-Fi.", color = MaterialTheme.colorScheme.onSurfaceVariant)
+                        Text(if (BuildConfig.ASSISTED) "Сначала вы увидите запрос. Управление на минуту можно разрешить при подключении. Локальный режим предназначен только для доверенного Wi-Fi." else "Собеседник сможет видеть экран только после вашего подтверждения. Удалённые нажатия недоступны. Используйте доверенную сеть Wi-Fi.", color = MaterialTheme.colorScheme.onSurfaceVariant)
                         Button(a.startHost, Modifier.fillMaxWidth()) { Text("Начать приём подключений") }
                     } else {
                         if (BuildConfig.SIGNALING_URL.isNotEmpty()) {
@@ -265,6 +272,21 @@ private fun HostTab(host: HostUi, a11y: Boolean, a: HomeActions) {
                 }
             }
         }
+        if (BuildConfig.ASSISTED && (!a11y || (host.running && !notifications))) item {
+            Card(Modifier.fillMaxWidth()) {
+                Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                    Text("Сейчас доступен просмотр", fontWeight = FontWeight.SemiBold)
+                    if (!a11y) {
+                        Text("Чтобы разрешать жесты, сначала настройте службу Smartdistance.")
+                        OutlinedButton(a.openAccessibility) { Text("Настроить управление") }
+                    }
+                    if (host.running && !notifications) {
+                        Text("Для остановки управления из уведомления нужен доступ к уведомлениям сеанса.")
+                        OutlinedButton(a.openNotifications) { Text("Настройки уведомлений") }
+                    }
+                }
+            }
+        }
         if (qr != null) item {
             Card(Modifier.fillMaxWidth()) {
                 Column(Modifier.padding(20.dp).fillMaxWidth(), horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -273,17 +295,7 @@ private fun HostTab(host: HostUi, a11y: Boolean, a: HomeActions) {
                 }
             }
         }
-        if (BuildConfig.ASSISTED) item {
-            Card(colors = CardDefaults.cardColors(containerColor = if (a11y) MaterialTheme.colorScheme.secondaryContainer else MaterialTheme.colorScheme.surfaceVariant)) {
-                Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                    Text(if (a11y) "Служба управления включена" else "Можно подключаться для просмотра", fontWeight = FontWeight.SemiBold)
-                    if (!a11y) {
-                        Text("Для жестов включите Smartdistance в специальных возможностях.")
-                        Button(a.openAccessibility) { Text("Открыть настройки") }
-                    }
-                }
-            }
-        }
+
 
     }
 }
