@@ -8,7 +8,17 @@ plugins {
 val signalUrl = providers.gradleProperty("SMARTDISTANCE_SIGNAL_URL").orElse("").get()
 require(signalUrl.isEmpty() || signalUrl.matches(Regex("wss://[a-zA-Z0-9.-]+(:[0-9]{1,5})?(/[a-zA-Z0-9_/-]*)?")))
 
+val assisted = providers.gradleProperty("SMARTDISTANCE_ASSISTED").orNull == "true"
+
 android {
+    sourceSets.getByName("main") {
+        val variant = if (assisted) "assisted" else "viewOnly"
+        java.srcDir("src/$variant/java")
+        if (assisted) {
+            manifest.srcFile("src/assisted/AndroidManifest.xml")
+            res.srcDir("src/assisted/res")
+        }
+    }
     namespace = "com.remotedroid"
     compileSdk = 34
 
@@ -16,8 +26,9 @@ android {
         applicationId = "com.remotedroid"
         minSdk = 26 // continueStroke() для живых жестов требует API 26
         targetSdk = 34
-        versionCode = 7
-        versionName = "1.6.0"
+        versionCode = 8
+        versionName = "1.6.1"
+        buildConfigField("boolean", "ASSISTED", assisted.toString())
         // Configure a trusted WSS endpoint at build time.
         buildConfigField("String", "SIGNALING_URL", "\"$signalUrl\"")
     }

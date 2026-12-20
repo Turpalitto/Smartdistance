@@ -16,12 +16,6 @@ import com.remotedroid.core.Scroll
 import com.remotedroid.core.Touch
 import com.remotedroid.core.TouchAction
 
-/** Всё, что умеет «руки» Host. Вторая реализация (Shizuku/ADB, настоящий мультитач) — drop-in замена. */
-interface InputInjector {
-    fun handle(msg: Msg)
-    fun cancel()
-}
-
 /**
  * Инжектор без root на AccessibilityService.
  *

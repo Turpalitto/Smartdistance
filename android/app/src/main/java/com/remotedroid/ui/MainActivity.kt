@@ -39,7 +39,7 @@ import com.remotedroid.controller.Phase
 import com.remotedroid.controller.RemoteScreen
 import com.remotedroid.core.Invite
 import com.remotedroid.host.HostService
-import com.remotedroid.host.RemoteControlService
+import com.remotedroid.host.Control
 
 class MainActivity : ComponentActivity() {
     private val vm: ControllerViewModel by viewModels()
@@ -73,7 +73,7 @@ class MainActivity : ComponentActivity() {
     private fun Root() {
         val ctl by vm.ui.collectAsState()
         val host by HostService.ui.collectAsState()
-        val a11y by RemoteControlService.enabled.collectAsState()
+        val a11y by Control.enabled.collectAsState()
         var scanning by remember { mutableStateOf(false) }
 
         val notifPerm = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { HostService.start(this) }
@@ -118,7 +118,7 @@ class MainActivity : ComponentActivity() {
                     if (Build.VERSION.SDK_INT >= 33) notifPerm.launch(Manifest.permission.POST_NOTIFICATIONS) else HostService.start(this)
                 },
                 stopHost = { HostService.stop(this) },
-                openAccessibility = { startActivity(Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS)) },
+                openAccessibility = { if (com.remotedroid.BuildConfig.ASSISTED) startActivity(Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS)) },
                 revoke = { HostService.revoke(this) },
                 endSession = { HostService.endSession(this) },
             )

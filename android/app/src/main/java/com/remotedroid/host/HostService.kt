@@ -148,7 +148,7 @@ class HostService : Service() {
                 @Suppress("DEPRECATION")
                 val data = intent.getParcelableExtra<Intent>(EXTRA_PROJECTION)
                 if (pending != null && pending?.ticket == intent.getStringExtra("ticket")) {
-                    if (data != null) runCatching { startSession(data, intent.getBooleanExtra("assist", false), intent.getBooleanExtra("voice", false)) }
+                    if (data != null) runCatching { startSession(data, BuildConfig.ASSISTED && intent.getBooleanExtra("assist", false), intent.getBooleanExtra("voice", false)) }
                         .onFailure { endSession("Не удалось начать показ экрана") }
                     else rejectPending()
                 }
@@ -302,7 +302,7 @@ class HostService : Service() {
     private fun publishAccess(force: Boolean = false) {
         val access = budget?.status() ?: Access()
         if (!force && ui.value.access == access) return
-        if (access.seconds == 0) RemoteControlService.instance?.injector?.cancel()
+        if (access.seconds == 0) Control.injector?.cancel()
         ui.update { it.copy(access = access) }
         peer?.send(access)
         if (force || access.seconds == 0) updateNotification()
@@ -337,7 +337,7 @@ class HostService : Service() {
             scope.launch {
                 if (session !== owner || budget != null) return@launch
                 val rtc = peer ?: return@launch
-                budget = ActionBudget(assist && RemoteControlService.instance != null, SystemClock::elapsedRealtime)
+                budget = ActionBudget(assist && Control.injector != null, SystemClock::elapsedRealtime)
                 val caps = mutableListOf("access-v1")
                 if (!assist) {
                     caps.add("share-v1")
@@ -360,7 +360,7 @@ class HostService : Service() {
                 timer = scope.launch {
                     while (ui.value.access.seconds > 0) {
                         delay(250)
-                        if (RemoteControlService.instance == null) revokeInput() else publishAccess()
+                        if (Control.injector == null) revokeInput() else publishAccess()
                     }
                 }
                 rtc.startStats { st -> scope.launch {
@@ -400,7 +400,7 @@ class HostService : Service() {
                             endSession("Устройство заблокировано")
                             return@launch
                         }
-                        val injector = RemoteControlService.instance?.injector ?: return@launch
+                        val injector = Control.injector ?: return@launch
                         if (budget?.admit(msg) == true) injector.handle(msg)
                         publishAccess()
                     }
@@ -417,7 +417,7 @@ class HostService : Service() {
         timer?.cancel()
         val used = budget?.used ?: 0
         budget = null
-        RemoteControlService.instance?.injector?.cancel()
+        Control.injector?.cancel()
         dropJob?.cancel(); watchJob?.cancel()
         remoteId?.let { via?.send(Sig("bye", to = it)) }
         ui.value.tools?.close()

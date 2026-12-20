@@ -218,7 +218,7 @@ private fun HostTab(host: HostUi, a11y: Boolean, a: HomeActions) {
                     Column(Modifier.padding(18.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
                         Text("Последний сеанс · ${receipt.seconds / 60} мин ${receipt.seconds % 60} с", fontWeight = FontWeight.Bold)
                         Text(receipt.reason)
-                        Text("Разрешено действий · ${receipt.actions} из 5")
+                        if (BuildConfig.ASSISTED) Text("Разрешено действий · ${receipt.actions} из 5")
                         Text("Одноразовый пароль заменён", style = MaterialTheme.typography.bodySmall)
                     }
                 }
@@ -228,8 +228,8 @@ private fun HostTab(host: HostUi, a11y: Boolean, a: HomeActions) {
             Card(Modifier.fillMaxWidth().animateContentSize(), shape = RoundedCornerShape(24.dp)) {
                 Column(Modifier.padding(20.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                     if (!host.running) {
-                        Text("Разрешить удалённый доступ к этому телефону", fontWeight = FontWeight.SemiBold, fontSize = 18.sp)
-                        Text("Сначала вы увидите запрос. Для управления можно отдельно дать 5 действий на минуту. Локальный режим предназначен только для доверенного Wi-Fi.", color = MaterialTheme.colorScheme.onSurfaceVariant)
+                        Text(if (BuildConfig.ASSISTED) "Разрешить удалённый доступ к этому телефону" else "Показать экран без управления", fontWeight = FontWeight.SemiBold, fontSize = 18.sp)
+                        Text(if (BuildConfig.ASSISTED) "Сначала вы увидите запрос. Для управления можно отдельно дать 5 действий на минуту. Локальный режим предназначен только для доверенного Wi-Fi." else "Собеседник сможет видеть экран только после вашего подтверждения. Удалённые нажатия недоступны. Используйте доверенную сеть Wi-Fi.", color = MaterialTheme.colorScheme.onSurfaceVariant)
                         Button(a.startHost, Modifier.fillMaxWidth()) { Text("Начать приём подключений") }
                     } else {
                         if (BuildConfig.SIGNALING_URL.isNotEmpty()) {
@@ -258,7 +258,7 @@ private fun HostTab(host: HostUi, a11y: Boolean, a: HomeActions) {
                 }
             }
         }
-        item {
+        if (BuildConfig.ASSISTED) item {
             Card(colors = CardDefaults.cardColors(containerColor = if (a11y) MaterialTheme.colorScheme.secondaryContainer else MaterialTheme.colorScheme.surfaceVariant)) {
                 Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
                     Text(if (a11y) "Служба управления включена" else "Можно подключаться для просмотра", fontWeight = FontWeight.SemiBold)

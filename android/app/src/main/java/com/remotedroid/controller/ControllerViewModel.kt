@@ -188,7 +188,7 @@ class ControllerViewModel(app: Application) : AndroidViewModel(app) {
             viewModelScope.launch {
                 if (token != generation) return@launch
                 when (msg) {
-                    is Access -> ui.update { it.copy(access = msg) }
+                    is Access -> if (BuildConfig.ASSISTED) ui.update { it.copy(access = msg) }
                     is com.remotedroid.core.Share -> ui.value.tools?.receive(msg)
                     is Hello -> {
                         if ("share-v1" in msg.caps) {
@@ -239,10 +239,10 @@ class ControllerViewModel(app: Application) : AndroidViewModel(app) {
 
     // ───────── ввод ─────────
 
-    fun touch(action: Int, nx: Float, ny: Float) = peer?.send(Touch(action, nx, ny), fast = action == TouchAction.MOVE)
-    fun pinch(cx: Float, cy: Float, from: Float, to: Float) = peer?.send(Pinch(cx, cy, from, to))
-    fun scroll(x: Float, y: Float, dx: Float, dy: Float) = peer?.send(Scroll(x, y, dx, dy))
-    fun global(a: GlobalAction) = peer?.send(Global(a))
+    fun touch(action: Int, nx: Float, ny: Float) = if (BuildConfig.ASSISTED) peer?.send(Touch(action, nx, ny), fast = action == TouchAction.MOVE) else null
+    fun pinch(cx: Float, cy: Float, from: Float, to: Float) = if (BuildConfig.ASSISTED) peer?.send(Pinch(cx, cy, from, to)) else null
+    fun scroll(x: Float, y: Float, dx: Float, dy: Float) = if (BuildConfig.ASSISTED) peer?.send(Scroll(x, y, dx, dy)) else null
+    fun global(a: GlobalAction) = if (BuildConfig.ASSISTED) peer?.send(Global(a)) else null
 
     fun cycleQuality() {
         val state = ui.value

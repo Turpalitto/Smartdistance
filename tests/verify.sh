@@ -11,3 +11,4 @@ trap 'rm -rf -- "$check_dir"' EXIT
 VITE_SELF_HOSTED=1 npm run build -- --outDir "$check_dir"
 (cd android && gradle :app:testDebugUnitTest :app:assembleDebug)
 python3 tests/apk_pages.py android/app/build/outputs/apk/debug/app-debug.apk
+python3 tests/view_only.py android/app/build/outputs/apk/debug/app-debug.apk
