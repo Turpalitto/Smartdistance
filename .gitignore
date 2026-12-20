@@ -6,3 +6,11 @@ build/
 local.properties
 *.jks
 .idea/
+/android-remote-control-application*.zip
+*.apk
+*.aab
+*.keystore
+__pycache__/
+*.pyc
+.DS_Store
+Thumbs.db
