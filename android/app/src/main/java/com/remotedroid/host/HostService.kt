@@ -2,6 +2,9 @@ package com.remotedroid.host
 
 import android.app.Notification
 import android.os.SystemClock
+import android.os.PowerManager
+import android.os.BatteryManager
+import com.remotedroid.core.DeviceQuality
 import com.remotedroid.core.Access
 import com.remotedroid.core.localIpv4
 import android.app.NotificationChannel
@@ -74,6 +77,7 @@ data class HostUi(
     val streamingWith: String? = null,
     val stats: LinkStats = LinkStats(),
     val notice: String? = null,
+    val videoLimit: String? = null,
 )
 
 /**
@@ -147,6 +151,9 @@ class HostService : Service() {
     private var capW = 0
     private var capH = 0
     private var region: Pair<Int, Int>? = null
+    private var deviceQuality = DeviceQuality()
+    private var requestedQuality = Quality(12000, 60, 1f)
+    private var appliedQuality: Quality? = null
     private var captureScale = 1f
     private var resizeJob: Job? = null
 
@@ -283,7 +290,11 @@ class HostService : Service() {
 
         // захват экрана
         region = null
-        captureScale = 1f
+        deviceQuality = DeviceQuality()
+        requestedQuality = Quality(12000, 60, 1f)
+        appliedQuality = null
+        sampleDeviceQuality()
+        captureScale = deviceQuality.limit(requestedQuality).scale
         val (w, h) = captureSize(); capW = w; capH = h
         val th = SurfaceTextureHelper.create("ScreenCapture", Rtc.eglBase.eglBaseContext).also { helper = it }
         val src = factory.createVideoSource(true).also { source = it }
@@ -298,6 +309,7 @@ class HostService : Service() {
         cap.start(projection, w, h)
         val t = factory.createVideoTrack("screen0", src).also { track = it }
         rtc.addVideoTrack(t)
+        applyVideoQuality(rtc, p)
 
         p.via.send(Sig("accepted", to = p.from, voice = voice, av1 = Rtc.av1Encoder))
         ui.update { it.copy(ticket = null, requestFrom = null, streamingWith = p.name, notice = null) }
@@ -316,6 +328,8 @@ class HostService : Service() {
                     endSession("Канал управления не открылся")
                     break
                 }
+                sampleDeviceQuality()
+                applyVideoQuality(rtc, p)
                 if (region == null) resizeCapture(rtc)
             }
         }
@@ -396,6 +410,8 @@ class HostService : Service() {
                         if (!controlAvailable()) revokeInput() else publishAccess()
                     }
                 }
+                appliedQuality = null
+                applyVideoQuality(rtc, owner)
                 rtc.startStats { st -> scope.launch {
                     if (session === owner) {
                         ui.update { it.copy(stats = st) }
@@ -417,15 +433,8 @@ class HostService : Service() {
                             msg.data == "resume-v1"
                         ) else ui.value.tools?.receive(msg)
                     is Quality -> if (msg.kbps in 300..12000 && msg.fps in 10..60 && msg.scale in 1f..3f) {
-                        // Do not resize twice (virtual display and encoder). Coalesce rapid profile changes.
-                        rtc.applyQuality(msg.copy(scale = 1f))
-                        if (captureScale != msg.scale) {
-                            captureScale = msg.scale
-                            if (resizeJob?.isActive != true) resizeJob = scope.launch {
-                                delay(250)
-                                if (session === owner) resizeCapture(rtc)
-                            }
-                        }
+                        requestedQuality = msg
+                        applyVideoQuality(rtc, owner)
                     }
                     is Ping -> rtc.send(Pong(msg.ts))
                     else -> {
@@ -468,7 +477,7 @@ class HostService : Service() {
         val duration = (SystemClock.elapsedRealtime() - startedAt) / 1000
         ui.update {
             it.copy(tools = null, streamingWith = null, access = Access(), renewal = null, ticket = null, requestFrom = null,
-                pass = pass, stats = LinkStats(), notice = reason, receipt = Receipt(duration, used, reason))
+                pass = pass, stats = LinkStats(), videoLimit = null, notice = reason, receipt = Receipt(duration, used, reason))
         }
         if (ui.value.running) foreground(listening = true)
     }
@@ -576,8 +585,32 @@ class HostService : Service() {
     @Suppress("DEPRECATION")
     private fun rotation(): Int = getSystemService(WindowManager::class.java).defaultDisplay.rotation
 
-    /** Размер захвата: длинная сторона ≤ 1920, чётные значения. Масштаб применяется на виртуальном дисплее. */
+
+    private fun sampleDeviceQuality(): Boolean {
+        val power = getSystemService(PowerManager::class.java)
+        val thermal = if (Build.VERSION.SDK_INT >= 29) power.currentThermalStatus else null
+        val battery = getSystemService(BatteryManager::class.java)
+        val charge = battery.getIntProperty(BatteryManager.BATTERY_PROPERTY_CAPACITY)
+        val conserve = power.isPowerSaveMode || (!battery.isCharging && charge in 0..15)
+        val changed = deviceQuality.sample(thermal, conserve)
+        if (changed) ui.update { it.copy(videoLimit = deviceQuality.description) }
+        return changed
+    }
+
+    private fun applyVideoQuality(rtc: RtcPeer, owner: Pending) {
+        val effective = deviceQuality.limit(requestedQuality)
+        if (appliedQuality == effective) return
+        if (runCatching { rtc.applyQuality(effective.copy(scale = 1f)) }.getOrDefault(false)) appliedQuality = effective
+        if (captureScale == effective.scale) return
+        captureScale = effective.scale
+        if (resizeJob?.isActive != true) resizeJob = scope.launch {
+            delay(250)
+            if (session === owner) resizeCapture(rtc)
+        }
+    }
+
     @Suppress("DEPRECATION")
+    /** Размер захвата: длинная сторона ≤ 1920, чётные значения. Масштаб применяется на виртуальном дисплее. */
     private fun captureSize(): Pair<Int, Int> {
         region?.let { return captureDimensions(it.first, it.second, captureScale) }
         val dm = DisplayMetrics()

@@ -94,7 +94,10 @@ export function PrivacyStudio({ channel, source, broadcast, stop }: {
         trailing = window.setTimeout(update, Math.ceil(90 - (now - lastSample)));
         return;
       }
-      if (!frame() || paused.current || !sampler || now - lastSample < 90) return;
+      if (frame()) sampleMotion(now);
+    }
+    function sampleMotion(now: number) {
+      if (paused.current || !sampler || now - lastSample < 90) return;
       lastSample = now;
       try {
         sampler.drawImage(surface, 0, 0, WIDTH, HEIGHT);
@@ -125,6 +128,7 @@ export function PrivacyStudio({ channel, source, broadcast, stop }: {
       if (changed || composite || now - previewAt >= 100) {
         if (!frame(input)) return null;
         previewAt = now;
+        sampleMotion(now);
       }
       if (paused.current) return null;
       // Only a mask-free, unscaled frame may bypass the canvas copy.

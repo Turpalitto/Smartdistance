@@ -253,6 +253,7 @@ private fun HostTab(host: HostUi, a11y: Boolean, a: HomeActions, notifications: 
                                     dismissButton = { TextButton({ confirm = false }) { Text("Оставить просмотр") } }
                                 )
                             }
+                            host.videoLimit?.let { Text(it, color = MaterialTheme.colorScheme.onTertiaryContainer) }
                             Text("${host.stats.rttMs} мс · ${host.stats.fps} fps · ${host.stats.kbps / 1000f} Мбит · ${host.stats.codec} ${host.stats.route}")
                             host.tools?.let { SessionTools(it) }
                         }

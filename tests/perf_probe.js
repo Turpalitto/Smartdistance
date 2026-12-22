@@ -4,6 +4,8 @@
   const connections = [];
   const observed = window.perfProbe = {
     produced: [], received: [], errors: 0, stats, generate,
+    senderBudget: () => connections.flatMap(pc => pc.getSenders())
+      .find(s => s.track?.kind === "video")?.getParameters().encodings?.[0]?.maxBitrate ?? null,
   };
   window.RTCPeerConnection = class extends window.RTCPeerConnection {
     constructor(...args) {

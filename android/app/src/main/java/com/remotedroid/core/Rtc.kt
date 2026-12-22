@@ -287,9 +287,10 @@ class RtcPeer(
     }
 
     /** Host применяет профиль качества к исходящему видео. */
-    fun applyQuality(q: Quality) {
-        val sender = pc.senders.firstOrNull { it.track()?.kind() == "video" } ?: return
+    fun applyQuality(q: Quality): Boolean {
+        val sender = pc.senders.firstOrNull { it.track()?.kind() == "video" } ?: return false
         val p = sender.parameters
+        if (p.encodings.isEmpty()) return false
         // Keep 60 fps as the ceiling for both motion profiles. Reduce scale first.
         p.degradationPreference = when {
             q.fps >= 60 -> RtpParameters.DegradationPreference.MAINTAIN_FRAMERATE
@@ -301,7 +302,7 @@ class RtcPeer(
             it.maxFramerate = q.fps
             it.scaleResolutionDownBy = q.scale.toDouble()
         }
-        sender.setParameters(p)
+        return sender.setParameters(p)
     }
 
     fun startStats(onStats: (LinkStats) -> Unit) {

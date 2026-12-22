@@ -77,6 +77,7 @@ def measure(browser, size, seconds, fps, paced):
         first = viewer.evaluate("perfProbe.stats()")
         viewer.wait_for_timeout(seconds * 1000)
         last = viewer.evaluate("perfProbe.stats()")
+        sender_budget = host.evaluate("perfProbe.senderBudget()")
         # Drain the tail for sources drawn just before the end of the sample window.
         viewer.wait_for_timeout(1000)
         click(host, "Завершить сеанс")
@@ -113,7 +114,7 @@ def measure(browser, size, seconds, fps, paced):
             "clock": "vsync" if paced else "timer",
             "unique_per_second": [sum(start+1000*i <= t < start+1000*(i+1) for t in observed.values())
                                   for i in range(math.floor(elapsed))],
-            "requested_fps": fps, "source_fps": round(len(sent) / elapsed, 2),
+            "requested_fps": fps, "sender_ceiling_bps": sender_budget, "source_fps": round(len(sent) / elapsed, 2),
             "source": size, "callbacks_by_size": dict(sizes),
             "codec": last.get("codec"), "seconds": round(elapsed, 2),
             "first_video_ms": round(frames[0][1] - source["start"], 2),
