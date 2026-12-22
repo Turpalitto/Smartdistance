@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState } from "react";
 import { Download, FileCheck2, Paperclip } from "lucide-react";
 import { createTransfer, MAX_BYTES, type FileChannel, type FileView } from "./fileTransfer";
+import { folderArchive } from "./folder";
 import "./files.css";
 
 const descriptions = {
@@ -25,6 +26,7 @@ function sizeLabel(size: number) {
 export function Files({ channel }: { channel: FileChannel }) {
   const [view, setView] = useState<FileView>({phase: "idle"});
   const transfer = useRef<ReturnType<typeof createTransfer> | null>(null);
+  const folder = useRef<HTMLInputElement>(null);
   const input = useRef<HTMLInputElement>(null);
 
   useEffect(() => {
@@ -55,15 +57,31 @@ export function Files({ channel }: { channel: FileChannel }) {
         </div>
       </div>
       <div className="sd-files-actions">
-        {phase === "idle" ? (
+        {!!view.pending && <>
+          <span>В очереди {view.pending} · далее <bdi>{view.nextName}</bdi></span>
+          <button type="button" onClick={() => transfer.current?.clearQueue()}>Очистить очередь</button>
+        </>}
+        {phase === "idle" && view.pending ? (
+          <span>Ждём, пока получатель сохранит и уберёт файл</span>
+        ) : phase === "idle" ? (
           <>
-            <input ref={input} hidden type="file" aria-label="Выбрать файл"
+            <input ref={input} multiple hidden type="file" aria-label="Выбрать файл"
               onChange={event => {
-                const file = event.target.files?.[0];
+                const files = Array.from(event.target.files ?? []);
                 event.target.value = "";
-                if (file) transfer.current?.offer(file);
+                transfer.current?.enqueue(files);
               }} />
-            <button type="button" onClick={() => input.current?.click()}>Выбрать файл</button>
+            <button type="button" onClick={() => input.current?.click()}>Выбрать файлы</button>
+            <input ref={folder} hidden multiple type="file" aria-label="Выбрать папку"
+              {...{webkitdirectory:""}} onChange={event => {
+                const files = Array.from(event.target.files ?? []);
+                event.target.value = "";
+                if (!files.length) return;
+                try { transfer.current?.enqueue([folderArchive(files)]); }
+                catch (e) { setView({phase:"idle", notice: e instanceof Error ? e.message : "Ошибка выбора папки"}); }
+              }} />
+            {typeof document !== "undefined" && "webkitdirectory" in document.createElement("input") &&
+              <button type="button" onClick={() => folder.current?.click()}>Папка в ZIP</button>}
           </>
         ) : (
           <>

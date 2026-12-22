@@ -3,7 +3,7 @@
   const now = () => performance.timeOrigin + performance.now();
   const connections = [];
   const observed = window.perfProbe = {
-    produced: [], received: [], errors: 0, stats, generate,
+    produced: [], received: [], decodedMarkers: [], errors: 0, stats, generate,
     senderBudget: () => connections.flatMap(pc => pc.getSenders())
       .find(s => s.track?.kind === "video")?.getParameters().encodings?.[0]?.maxBitrate ?? null,
   };
@@ -11,6 +11,23 @@
     constructor(...args) {
       super(...args);
       connections.push(this);
+      if (window.MediaStreamTrackProcessor) this.addEventListener("track", async ({track}) => {
+        if (track.kind !== "video") return;
+        // An independent tap before compositor presentation. It never replaces the viewer.
+        const reader = new MediaStreamTrackProcessor({track, maxBufferSize: 2}).readable.getReader();
+        try {
+          while (true) {
+            const {done, value} = await reader.read();
+            if (done) break;
+            try {
+              const at = now();
+              const id = marker(value, value.displayWidth, value.displayHeight);
+              if (id != null) observed.decodedMarkers.push([id, at]);
+            } finally { value.close(); }
+          }
+        } catch { observed.tapFailed = true; }
+        finally { reader.releaseLock(); }
+      });
     }
   };
 
@@ -89,23 +106,28 @@
   const ctx = strip.getContext("2d", {willReadFrequently: true});
   ctx.imageSmoothingEnabled = false;
   let video;
-  function sample(t, metadata) {
+  function sample(_t, metadata) {
+    const sampledAt = now();
     if (!video.isConnected) return;
     video.requestVideoFrameCallback(sample);
     const w = video.videoWidth, h = video.videoHeight;
     if (!w || !h) return;
-    ctx.drawImage(video, 0, Math.floor(h / 16), w, 1, 0, 0, 32, 1);
+    const id = marker(video,w,h);
+    if (id == null) { observed.errors++; return; }
+    observed.received.push([id, sampledAt, metadata.presentedFrames, w, h]);
+  }
+  function marker(frame,w,h) {
+    ctx.drawImage(frame, 0, Math.floor(h / 16), w, 1, 0, 0, 32, 1);
     const pixels = ctx.getImageData(0, 0, 32, 1).data;
     let id = 0;
     for (let i = 0; i < 16; i++) {
       const delta = pixels[4*i] - pixels[4*(i+16)];
       if (Math.abs(delta) < 100) {
-        observed.errors++;
-        return;
+        return null;
       }
       if (delta > 0) id |= 1 << i;
     }
-    observed.received.push([id, performance.timeOrigin + t, metadata.presentedFrames, w, h]);
+    return id;
   }
 
   new MutationObserver(() => {

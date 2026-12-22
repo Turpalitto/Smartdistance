@@ -1,5 +1,5 @@
 import { useLayoutEffect, useRef, useState, type PointerEvent, type ReactNode } from "react";
-import { PencilLine, Trash2, Undo2 } from "lucide-react";
+import { MousePointer2, PencilLine, Trash2, Undo2 } from "lucide-react";
 import "./ink.css";
 
 export type InkChannel = {
@@ -52,6 +52,11 @@ export function Ink({ children, channel, host = false, live = true }: Props) {
   const timer = useRef<number | undefined>(undefined);
   const [enabled, setEnabled] = useState(false);
   const [drawing, setDrawing] = useState(false);
+  const [pointing, setPointing] = useState(false);
+  const [localDot, setLocalDot] = useState<number[]>();
+  const [peerDot, setPeerDot] = useState<number[]>();
+  const localExpiry = useRef<number | undefined>(undefined);
+  const lastPoint = useRef(-Infinity);
   const [, refresh] = useState(0);
 
   // The receiving video may be letterboxed. Match the actual picture, excluding bars.
@@ -81,7 +86,7 @@ export function Ink({ children, channel, host = false, live = true }: Props) {
   }, []);
 
   useLayoutEffect(() => {
-    let repaint = 0;
+    let repaint = 0, peerExpiry = 0;
     let received = 0;
     let since = performance.now();
 
@@ -94,6 +99,11 @@ export function Ink({ children, channel, host = false, live = true }: Props) {
       board.current = { own: [], remote: [] };
       setEnabled(Boolean(key));
       setDrawing(false);
+      setPointing(false);
+      setPeerDot(undefined);
+      setLocalDot(undefined);
+      clearTimeout(peerExpiry);
+      clearTimeout(localExpiry.current);
       refresh(n => n + 1);
     }
     function announce() {
@@ -114,6 +124,14 @@ export function Ink({ children, channel, host = false, live = true }: Props) {
       const prefix = "ink:" + session.current + ":";
       if (!session.current || !frame.startsWith(prefix)) return;
       const payload = frame.slice(prefix.length);
+      if (payload.startsWith("dot:")) {
+        const match = /^dot:(\d{1,5}):(\d{1,5})$/.exec(payload);
+        if (!match || +match[1] > units || +match[2] > units) return;
+        setPeerDot([+match[1],+match[2]]);
+        clearTimeout(peerExpiry);
+        peerExpiry = window.setTimeout(() => setPeerDot(undefined), 1400);
+        return;
+      }
       const lines = board.current.remote;
       if (payload === "clear") lines.length = 0;
       else if (payload === "undo") lines.pop();
@@ -136,6 +154,8 @@ export function Ink({ children, channel, host = false, live = true }: Props) {
     else channel.send("ink:join");
     return () => {
       unsubscribe();
+      clearTimeout(peerExpiry);
+      clearTimeout(localExpiry.current);
       cancelAnimationFrame(repaint);
       window.clearTimeout(timer.current);
       if (host && session.current) channel.send("ink:idle");
@@ -158,6 +178,18 @@ export function Ink({ children, channel, host = false, live = true }: Props) {
     const rect = e.currentTarget.getBoundingClientRect();
     if (!rect.width || !rect.height) return;
     const coord = (value: number) => Math.round(units * Math.max(0, Math.min(1, value)));
+    if (pointing) {
+      const now = performance.now();
+      if (e.type === "pointermove" && now - lastPoint.current < 35) return;
+      lastPoint.current = now;
+      const x = coord((e.clientX - rect.left) / rect.width);
+      const y = coord((e.clientY - rect.top) / rect.height);
+      setLocalDot([x,y]);
+      send("dot:" + x + ":" + y);
+      clearTimeout(localExpiry.current);
+      localExpiry.current = window.setTimeout(() => setLocalDot(undefined), 1400);
+      return;
+    }
     const events = e.nativeEvent.getCoalescedEvents?.() || [];
     const lines = board.current.own;
     for (const point of events.length ? events : [e.nativeEvent]) {
@@ -189,10 +221,10 @@ export function Ink({ children, channel, host = false, live = true }: Props) {
     <div className="ink-stage" ref={stage}>
       {children}
       <svg ref={surface} className="ink-surface" aria-hidden="true"
-        data-drawing={enabled && drawing} viewBox="0 0 10000 10000" preserveAspectRatio="none"
+        data-drawing={enabled && (drawing || pointing)} viewBox="0 0 10000 10000" preserveAspectRatio="none"
         fill="none" strokeLinecap="round" strokeLinejoin="round"
         onPointerDown={e => {
-          if (!enabled || !drawing || !e.isPrimary || e.button !== 0 || pointer.current !== null) return;
+          if (!enabled || (!drawing && !pointing) || !e.isPrimary || e.button !== 0 || pointer.current !== null) return;
           e.currentTarget.setPointerCapture(e.pointerId);
           pointer.current = e.pointerId;
           nextId.current++;
@@ -205,11 +237,20 @@ export function Ink({ children, channel, host = false, live = true }: Props) {
         onLostPointerCapture={e => { if (pointer.current === e.pointerId) finish(); }}>
         <Lines lines={board.current.remote} host={!host}/>
         <Lines lines={board.current.own} host={host}/>
+        {[peerDot,localDot].map((dot,i) => dot &&
+          <g key={i} className={(i === 1) === host ? "ink-owner" : "ink-helper"} data-pointer={i ? "local" : "peer"}>
+            <path d={"M"+dot.join(" ")+"l0 0"} stroke="#112944" strokeWidth="22" vectorEffect="non-scaling-stroke"/>
+            <path d={"M"+dot.join(" ")+"l0 0"} stroke="currentColor" strokeWidth="16" vectorEffect="non-scaling-stroke"/>
+            <path d={"M"+dot.join(" ")+"l0 0"} stroke="white" strokeWidth="6" vectorEffect="non-scaling-stroke"/>
+          </g>)}
       </svg>
     </div>
     {enabled && <div className="ink-tools" role="group" aria-label="Совместное рисование">
-      <button type="button" aria-pressed={drawing} onClick={() => { finish(); setDrawing(!drawing); }}>
+      <button type="button" aria-pressed={drawing} onClick={() => { finish(); setPointing(false); setDrawing(!drawing); }}>
         <PencilLine aria-hidden="true"/>{drawing ? (host ? "К маскам" : "Готово") : "Рисовать"}
+      </button>
+      <button type="button" aria-pressed={pointing} onClick={() => { finish(); setDrawing(false); setPointing(!pointing); }}>
+        <MousePointer2 aria-hidden="true"/>Указка
       </button>
       <button type="button" disabled={!board.current.own.length} onClick={() => erase(false)}
         title="Отменить штрих" aria-label="Отменить штрих"><Undo2/></button>

@@ -60,12 +60,12 @@ import org.webrtc.VideoSource
 import org.webrtc.VideoTrack
 import java.security.SecureRandom
 
-data class Receipt(val seconds: Long, val actions: Int, val reason: String)
+data class Receipt(val seconds: Long, val actions: Int, val reason: String, val endedAt: Long)
 
 data class HostUi(
     val tools: com.remotedroid.core.Collaboration? = null,
     val voiceRequested: Boolean = false,
-    val receipt: Receipt? = null,
+    val history: List<Receipt> = emptyList(),
     val running: Boolean = false,
     val id: String? = null,
     val pass: String = "",
@@ -109,6 +109,8 @@ class HostService : Service() {
         private const val NID = 41
 
         val ui = MutableStateFlow(HostUi())
+
+        fun clearHistory() = ui.update { it.copy(history = emptyList()) }
 
         fun start(c: Context) = ContextCompat.startForegroundService(c, Intent(c, HostService::class.java).setAction(ACTION_START))
         fun stop(c: Context) = c.startService(Intent(c, HostService::class.java).setAction(ACTION_STOP))
@@ -210,7 +212,7 @@ class HostService : Service() {
             ws.open()
         }
 
-        ui.value = HostUi(running = true, pass = pass, lanAddr = lan?.let { localIpv4() }?.let { "$it:${LanServer.DEFAULT_PORT}" })
+        ui.value = HostUi(history = ui.value.history, running = true, pass = pass, lanAddr = lan?.let { localIpv4() }?.let { "$it:${LanServer.DEFAULT_PORT}" })
 
         // ротация пароля каждые 10 минут, пока нет активной сессии
         scope.launch {
@@ -311,7 +313,7 @@ class HostService : Service() {
         rtc.addVideoTrack(t)
         applyVideoQuality(rtc, p)
 
-        p.via.send(Sig("accepted", to = p.from, voice = voice, av1 = Rtc.av1Encoder))
+        p.via.send(Sig("accepted", to = p.from, voice = voice, av1 = Rtc.av1Encoder, hevc = Rtc.hevcEncoder))
         ui.update { it.copy(ticket = null, requestFrom = null, streamingWith = p.name, notice = null) }
         updateNotification()
 
@@ -477,7 +479,8 @@ class HostService : Service() {
         val duration = (SystemClock.elapsedRealtime() - startedAt) / 1000
         ui.update {
             it.copy(tools = null, streamingWith = null, access = Access(), renewal = null, ticket = null, requestFrom = null,
-                pass = pass, stats = LinkStats(), videoLimit = null, notice = reason, receipt = Receipt(duration, used, reason))
+                pass = pass, stats = LinkStats(), videoLimit = null, notice = reason,
+                history = listOf(Receipt(duration, used, reason, System.currentTimeMillis())) + it.history.take(19))
         }
         if (ui.value.running) foreground(listening = true)
     }
@@ -489,7 +492,7 @@ class HostService : Service() {
         lan?.close(); lan = null
         nsdReg?.let { discovery?.stopAdvertise(it) }
         scope.cancel()
-        ui.value = HostUi(notice = "Приём подключений выключен")
+        ui.value = HostUi(history = ui.value.history, notice = "Приём подключений выключен")
         stopForeground(STOP_FOREGROUND_REMOVE)
         stopSelf()
     }

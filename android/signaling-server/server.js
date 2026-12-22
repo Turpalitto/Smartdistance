@@ -81,7 +81,7 @@ export function createServer({port = 8080, timeout = 45000, trustCaddy = false, 
       else if (!pair.accepted) return;
       if ((type === "offer" && ws !== pair.viewer) || (type === "answer" && ws !== pair.host)) return;
       const {sdp, mid, idx, cand, reason} = m;
-      send(target, {type, from:ws.id, ...(type === "accepted" ? {voice:pair.voice && m.voice === true, av1:m.av1 === true} : {}), sdp, mid, idx, cand, reason});
+      send(target, {type, from:ws.id, ...(type === "accepted" ? {voice:pair.voice && m.voice === true, av1:m.av1 === true, hevc:m.hevc === true} : {}), sdp, mid, idx, cand, reason});
     });
   });
   const heartbeat = setInterval(() => {

@@ -11,6 +11,14 @@ class PolicyTest {
         assertEquals(listOf("H264","VP8","VP9","AV1"), codecs.sortedBy { codecRank(it, false) })
     }
 
+    @Test fun hevcPreferenceRequiresCapabilityAndKeepsH264Fallback() {
+        val codecs = listOf("VP8", "AV1", "H264", "H265")
+        assertEquals("H265", codecs.minBy { codecRank(it, false, true) })
+        assertEquals("H264", codecs.minBy { codecRank(it, false, false) })
+        assertEquals("AV1", codecs.minBy { codecRank(it, true, true) })
+        assertEquals(codecRank("H265", false, true), codecRank("hevc", false, true))
+    }
+
     private fun sample(i: Int) = LinkStats(rttMs = 50 + 20*i, jitterBufferMs = 25 + 15*i,
         packets = 120, codec = "H264", route = "P2P")
 
@@ -28,5 +36,29 @@ class PolicyTest {
                 assertEquals(Profile.ULTRA,auto.sample(Profile.ULTRA,s))
             }
         }
+    }
+
+    @Test fun ceilingRespondsBeforeResolutionChangesAndRecoversSlowly() {
+        val governor = RateCeiling()
+        val p = Profile.ULTRA
+        val pressure = sample(0).copy(sendQueueMs = 38)
+        assertEquals(12000, governor.sample(p, pressure))
+        assertEquals(9600, governor.sample(p, pressure))
+        repeat(30) { assertEquals(9600, governor.sample(p, sample(0).copy(kbps = 100))) }
+        repeat(7) { assertEquals(9600, governor.sample(p, sample(0).copy(kbps = 9000))) }
+        assertEquals(10752, governor.sample(p, sample(0).copy(kbps = 9000)))
+        repeat(20) { governor.sample(p, pressure) }
+        assertEquals(6000, governor.sample(p, pressure))
+    }
+
+    @Test fun ceilingDiscardsEvidenceAfterGapRouteOrProfileChange() {
+        val governor = RateCeiling()
+        val p = Profile.BALANCED
+        val high = sample(0).copy(lossPct = 1.8f)
+        for (s in listOf(high, high.copy(route="TURN"), high.copy(packets=0), high)) {
+            assertEquals(6000, governor.sample(p, s))
+        }
+        governor.reset(Profile.SAVER)
+        assertEquals(2000, governor.sample(Profile.SAVER, high))
     }
 }

@@ -100,21 +100,52 @@ with sync_playwright() as pw:
     assert host.evaluate("!mics[0].enabled")
     click(host, "Включить микрофон")
     print("Audio connected, mute and rejection verified")
+    click(viewer,"Статистика видео")
+    viewer.wait_for_function("""() => {
+      const rate=document.querySelector('.video-metrics dd');
+      return rate && Number.isFinite(Number(rate.textContent));
+    }""")
+    click(viewer,"Статистика видео")
+    print("Live receiver metrics verified")
     draw(viewer, host, "helper")
     draw(host, viewer, "owner")
     click(viewer, "Отменить штрих")
     host.locator(".ink-helper path").first.wait_for(state="detached")
     assert host.locator(".ink-owner path").count() == 2
     print("Bidirectional ink verified")
+    click(viewer,"Указка")
+    viewer.locator(".ink-surface").click()
+    dot = host.locator('[data-pointer="peer"]')
+    dot.wait_for(state="attached")
+    dot.wait_for(state="detached",timeout=3500)
+    assert host.locator(".ink-owner path").count() == 2
+    print("Pointer delivery and expiry verified")
     payload = bytes(range(256))*4096 + b'abc'
-    viewer.locator("input[type=file]").set_input_files({"name":"transfer.bin","mimeType":"application/octet-stream","buffer":payload})
+    viewer.locator("input[type=file]:not([webkitdirectory])").set_input_files({"name":"transfer.bin","mimeType":"application/octet-stream","buffer":payload})
     click(host,"Принять файл")
     with host.expect_download() as info:
         host.get_by_role("link", name="Скачать файл").click()
     assert Path(info.value.path()).read_bytes() == payload
     print("File bytes verified",len(payload))
-    if os.getenv("SD_STREAM_TEST") == "1":
+    click(host, "Убрать файл")
+    from tempfile import TemporaryDirectory
+    import zipfile
+    with TemporaryDirectory() as root:
+        base = Path(root) / "Проект"
+        for name in ["один", "два"]:
+            (base / name).mkdir(parents=True)
+            (base / name / "example.txt").write_text(name)
+        viewer.locator("input[webkitdirectory]").set_input_files(str(base))
+        click(host, "Принять файл")
+        with host.expect_download() as archive:
+            host.get_by_role("link", name="Скачать файл").click()
+        with zipfile.ZipFile(archive.value.path()) as z:
+            assert z.testzip() is None
+            for name in ["один", "два"]:
+                assert z.read(f"Проект/{name}/example.txt").decode() == name
         click(host, "Убрать файл")
+        print("Nested ZIP verified")
+    if os.getenv("SD_STREAM_TEST") == "1":
         host.set_default_timeout(120000)
         # Exercise the real WritableFileStream API via origin-private storage.
         # Only the OS picker itself is replaced for unattended runs.
@@ -128,7 +159,7 @@ with sync_playwright() as pw:
           const block = new Uint8Array(1024*1024);
           for (let i=0; i<block.length; i++) block[i]=i%251;
           data.items.add(new File([...Array(40).fill(block), new Uint8Array([5,6,7])], 'stream.bin'));
-          const input=document.querySelector('input[type=file]');
+          const input=document.querySelector('input[type=file]:not([webkitdirectory])');
           input.files=data.files;
           input.dispatchEvent(new Event('change', {bubbles:true}));
         }""")

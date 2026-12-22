@@ -36,7 +36,10 @@ import androidx.compose.material.icons.filled.KeyboardArrowUp
 import androidx.compose.material.icons.filled.Home
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.Settings
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.Icon
+import com.remotedroid.core.Profile
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
@@ -83,6 +86,7 @@ fun RemoteScreen(vm: ControllerViewModel, onExit: () -> Unit) {
     val haptic = LocalHapticFeedback.current
     val scope = rememberCoroutineScope()
 
+    var qualityOpen by remember { mutableStateOf(false) }
     var barOpen by remember { mutableStateOf(true) }
     val ripple = remember { Animatable(1f) }
     var ripplePos by remember { mutableStateOf(Offset.Zero) }
@@ -229,6 +233,7 @@ fun RemoteScreen(vm: ControllerViewModel, onExit: () -> Unit) {
             add(ui.access.label)
             add(if (ui.reconnecting) "Восстанавливаем связь…" else
                 listOfNotNull(if (ui.automatic) "Авто" else null, mode, st.codec.takeIf { it.isNotBlank() }, st.route.takeIf { it.isNotBlank() }).joinToString(" · "))
+            add("Запрошено до ${ui.ceilingKbps / 1000f} Мбит/с · ${ui.profile.fps} FPS")
             add("RTT ${st.rttMs.takeIf { it > 0 } ?: "—"} мс · ${st.fps} fps · ${"%.1f".format(st.kbps / 1000f)} Мбит/с")
             cadence?.let { sample ->
                 add(listOfNotNull("На входе рендера ${"%.1f".format(sample.fps)} fps",
@@ -273,8 +278,28 @@ fun RemoteScreen(vm: ControllerViewModel, onExit: () -> Unit) {
                         Tool("Домой", Icons.Default.Home) { vm.global(GlobalAction.HOME) }
                         Tool("Недавние приложения", Icons.AutoMirrored.Filled.List) { vm.global(GlobalAction.RECENTS) }
                         }
-                        Tool("Сменить качество", Icons.Default.Settings) {
-                            vm.cycleQuality()
+                        Box {
+                            Tool("Качество видео", Icons.Default.Settings) { qualityOpen = true }
+                            DropdownMenu(expanded = qualityOpen, onDismissRequest = { qualityOpen = false }) {
+                                val options = listOf(
+                                    null to "Авто · по состоянию сети",
+                                    Profile.ULTRA to "Плавность · до 60 FPS",
+                                    Profile.BALANCED to "Баланс · до 60 FPS",
+                                    Profile.COMPACT to "Компакт · до 60 FPS",
+                                    Profile.SAVER to "Экономия · до 30 FPS",
+                                )
+                                options.forEach { (profile, label) ->
+                                    val selected = if (ui.automatic) profile == null else profile == ui.profile
+                                    DropdownMenuItem(
+                                        text = { Text(label) },
+                                        trailingIcon = { if (selected) Text("✓", color = MaterialTheme.colorScheme.primary) },
+                                        onClick = {
+                                            qualityOpen = false
+                                            vm.chooseQuality(profile)
+                                        },
+                                    )
+                                }
+                            }
                         }
                         Tool("Завершить сеанс", Icons.Default.Close, tint = MaterialTheme.colorScheme.error) { vm.disconnect(); onExit() }
                         Tool("Свернуть панель", Icons.Default.KeyboardArrowUp) { barOpen = false }

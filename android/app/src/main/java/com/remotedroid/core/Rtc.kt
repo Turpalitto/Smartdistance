@@ -57,18 +57,22 @@ object Rtc {
     }
 
     // Inspect the actual WebRTC factory instead of relying on the Android version alone.
-    val av1Encoder by lazy {
-        android.os.Build.VERSION.SDK_INT >= 29 && runCatching {
+    private val hardwareEncoders by lazy {
+        runCatching {
             org.webrtc.HardwareVideoEncoderFactory(eglBase.eglBaseContext, true, true)
-                .supportedCodecs.any { it.name.equals("AV1", true) }
-        }.getOrDefault(false)
+                .supportedCodecs.map { it.name.uppercase() }.toSet()
+        }.getOrDefault(emptySet())
     }
-    val av1Decoder by lazy {
-        android.os.Build.VERSION.SDK_INT >= 29 && runCatching {
+    private val hardwareDecoders by lazy {
+        runCatching {
             org.webrtc.HardwareVideoDecoderFactory(eglBase.eglBaseContext)
-                .supportedCodecs.any { it.name.equals("AV1", true) }
-        }.getOrDefault(false)
+                .supportedCodecs.map { it.name.uppercase() }.toSet()
+        }.getOrDefault(emptySet())
     }
+    val av1Encoder get() = android.os.Build.VERSION.SDK_INT >= 29 && "AV1" in hardwareEncoders
+    val av1Decoder get() = android.os.Build.VERSION.SDK_INT >= 29 && "AV1" in hardwareDecoders
+    val hevcEncoder get() = hardwareEncoders.any(::isHevc)
+    val hevcDecoder get() = hardwareDecoders.any(::isHevc)
 
     fun iceServers() = RelayAccess.servers()
 }
@@ -255,7 +259,7 @@ class RtcPeer(
     }
 
     /** Только Controller. */
-    suspend fun startOffer(senderAv1: Boolean) {
+    suspend fun startOffer(senderAv1: Boolean, senderHevc: Boolean = false) {
         input = pc.createDataChannel("input", DataChannel.Init().apply { ordered = true }).also(::attach)
         pointer = pc.createDataChannel("pointer", DataChannel.Init().apply { ordered = false; maxRetransmits = 0 }).also(::attach)
         bulkChannel = pc.createDataChannel("bulk-v2", DataChannel.Init().apply { ordered = true }).also(::attach)
@@ -263,7 +267,7 @@ class RtcPeer(
             MediaStreamTrack.MediaType.MEDIA_TYPE_VIDEO,
             RtpTransceiver.RtpTransceiverInit(RtpTransceiver.RtpTransceiverDirection.RECV_ONLY),
         )
-        preferVideo(tr, senderAv1 && Rtc.av1Decoder)
+        preferVideo(tr, senderAv1 && Rtc.av1Decoder, senderHevc && Rtc.hevcDecoder)
         val offer = pc.offer()
         pc.setLocal(offer)
         publishSdp(Sig("offer", to = remoteId, sdp = offer.description))
@@ -374,10 +378,10 @@ class RtcPeer(
         pendingIce.clear()
     }
 
-    private fun preferVideo(t: RtpTransceiver, av1: Boolean) {
+    private fun preferVideo(t: RtpTransceiver, av1: Boolean, hevc: Boolean) {
         runCatching {
             val codecs = factory.getRtpReceiverCapabilities(MediaStreamTrack.MediaType.MEDIA_TYPE_VIDEO).codecs
-            t.setCodecPreferences(codecs.sortedBy { codecRank(it.name, av1) })
+            t.setCodecPreferences(codecs.sortedBy { codecRank(it.name, av1, hevc) })
         }
     }
 

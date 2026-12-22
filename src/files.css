@@ -43,3 +43,5 @@
 .sd-files-actions .sd-files-dismiss { background: transparent; color: #5e6a87; }
 .sd-files-actions :is(a, button):hover { background: #d6e3ff; }
 .sd-files-actions :is(a, button):focus-visible { outline: 2px solid #2764fa; outline-offset: 3px; }
+.sd-files-actions { min-width: 0; max-width: 100%; overflow-wrap: anywhere; }
+.sd-files-actions span { min-width: 0; }

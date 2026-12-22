@@ -2,6 +2,7 @@ import { useEffect, useRef, useState } from "react";
 import type Peer from "peerjs";
 import type { DataConnection, MediaConnection } from "peerjs";
 import { Mic, MicOff, Phone, PhoneOff, Volume2 } from "lucide-react";
+import { tuneAudio } from "./audioBudget";
 import "./voice.css";
 
 type Phase = "idle" | "ringing" | "invited" | "permission" | "connecting" | "live";
@@ -13,6 +14,8 @@ type Call = {
   local?: MediaStreamTrack;
   media?: MediaConnection;
   timer?: number;
+  stopAudio?: () => void;
+  drop?: number;
 };
 
 const labels: Record<Phase, string> = {
@@ -54,6 +57,8 @@ export function Voice({ peer, connection, outgoing }: Props) {
       if (!call) return;
       current = undefined;
       window.clearTimeout(call.timer);
+      window.clearTimeout(call.drop);
+      call.stopAudio?.();
       call.local?.stop();
       audio.pause();
       audio.srcObject = null;
@@ -101,7 +106,20 @@ export function Voice({ peer, connection, outgoing }: Props) {
       media.on("close", closed);
       media.on("error", closed);
       media.on("iceStateChanged", state => {
-        if (state === "closed" || state === "failed" || state === "disconnected") closed();
+        if (current !== call) return;
+        if (state === "closed" || state === "failed") return closed();
+        if (state === "disconnected" && call.phase === "live" && call.drop == null) {
+          if (call.local) call.local.enabled = false;
+          setMuted(true);
+          setNote("Связь прервалась. Микрофон выключен.");
+          call.drop = window.setTimeout(closed, 8000);
+        }
+        if ((state === "connected" || state === "completed") && call.drop != null) {
+          window.clearTimeout(call.drop);
+          call.drop = undefined;
+          setNote("Связь восстановлена. Включите микрофон вручную.");
+          signal(call, "mute");
+        }
       });
       media.on("stream", stream => {
         if (current !== call || !call.local || call.phase !== "connecting") return;
@@ -109,7 +127,8 @@ export function Voice({ peer, connection, outgoing }: Props) {
         if (!remote || stream.getVideoTracks().length) return closed();
         remote.onended = closed;
         audio.srcObject = new MediaStream([remote]);
-        call.local.enabled = true;
+        call.local.enabled = call.drop == null;
+        call.stopAudio = tuneAudio(media.peerConnection);
         transition(call, "live");
         listen();
       });
@@ -202,7 +221,8 @@ export function Voice({ peer, connection, outgoing }: Props) {
       },
       mute() {
         const call = current;
-        if (!call?.local || call.phase !== "live") return;
+        if (!call?.local || call.phase !== "live" || call.drop != null) return;
+        setNote("");
         call.local.enabled = !call.local.enabled;
         setMuted(!call.local.enabled);
         signal(call, call.local.enabled ? "unmute" : "mute");
@@ -234,7 +254,7 @@ export function Voice({ peer, connection, outgoing }: Props) {
         <strong>{labels[phase]}</strong>
         {phase === "live" ? (
           <span className="voice-status">
-            {muted ? "Микрофон выключен" : interrupted ? "Звук с микрофона прерван" : "Микрофон включён"}
+            {note || (muted ? "Микрофон выключен" : interrupted ? "Звук с микрофона прерван" : "Микрофон включён")}
             {remoteMuted && " · Собеседник выключил микрофон"}
           </span>
         ) : (

@@ -974,3 +974,8 @@ textarea::placeholder {
   .session-head h2 { font-size: 16px; }
   .session-head .exit-now { padding: 8px; font-size: 13px; }
 }
+.video-metrics { margin-block: 12px; }
+.video-metrics button { display: flex; align-items: center; gap: 8px; min-height: 44px; color: #234994; font-weight: 650; }
+.video-metrics dl { display: grid; grid-template-columns: repeat(auto-fit,minmax(135px,1fr)); padding: 16px; gap: 14px; border-radius: 16px; background: #112944; color: #fff; }
+.video-metrics dt { color: #c4d6ea; font-size: 12px; }
+.video-metrics dd { color: #61f1cc; font-variant-numeric: tabular-nums; font-size: 18px; font-weight: 650; }

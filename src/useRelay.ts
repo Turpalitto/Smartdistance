@@ -250,7 +250,7 @@ export function useRelay(notify: (s: string) => void) {
     return true;
   }
   return {
-    source, stopShare, broadcast,
+    source, stopShare, broadcast, videoPeer: stream ? media.current?.peerConnection : undefined,
     channel, voiceConnection: conn.current, voicePeer: peer.current,
     selfHosted, relayExpiry, enableRelay,
     id,

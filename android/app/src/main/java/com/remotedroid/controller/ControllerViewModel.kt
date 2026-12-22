@@ -52,6 +52,7 @@ data class CtlUi(
     val stats: LinkStats = LinkStats(),
     val automatic: Boolean = true,
     val profile: Profile = Profile.ULTRA,
+    val ceilingKbps: Int = Profile.ULTRA.kbps,
     val access: Access = Access(),
     val reconnecting: Boolean = false,
 )
@@ -61,6 +62,7 @@ class ControllerViewModel(app: Application) : AndroidViewModel(app) {
     val video = MutableStateFlow<VideoTrack?>(null)
 
     private val adaptation = AutoQuality()
+    private val rate = com.remotedroid.core.RateCeiling()
     private var sig: Signaling? = null
     private var peer: RtcPeer? = null
     private var remote = ""
@@ -107,7 +109,7 @@ class ControllerViewModel(app: Application) : AndroidViewModel(app) {
                     ui.update { it.copy(phase = Phase.WAITING_CONSENT, message = "Ждём разрешения владельца…") }
                 }
             }
-            "accepted" -> if (ui.value.phase == Phase.WAITING_CONSENT) startPeer(requestedVoice && s.voice, s.av1)
+            "accepted" -> if (ui.value.phase == Phase.WAITING_CONSENT) startPeer(requestedVoice && s.voice, s.av1, s.hevc)
             "rejected" -> fail("Владелец отклонил запрос")
             "error" -> when (s.reason) {
                 "bad_pass" -> fail("Неверный пароль")
@@ -122,7 +124,7 @@ class ControllerViewModel(app: Application) : AndroidViewModel(app) {
         }
     }
 
-    private fun startPeer(voice: Boolean, av1: Boolean) {
+    private fun startPeer(voice: Boolean, av1: Boolean, hevc: Boolean) {
         ui.update { it.copy(phase = Phase.NEGOTIATING, message = "Устанавливаем защищённый канал…") }
         val p = RtcPeer(getApplication(), sig!!, remote, isHost = false, lanOnly = lanOnly, listener = listener(generation), voice = voice)
         peer = p
@@ -130,7 +132,7 @@ class ControllerViewModel(app: Application) : AndroidViewModel(app) {
             delay(25_000)
             if (peer === p && ui.value.phase == Phase.NEGOTIATING) fail("Не удалось согласовать видеоканал")
         }
-        viewModelScope.launch { runCatching { p.startOffer(av1) }.onFailure { if (peer === p) fail("Не удалось начать сессию") } }
+        viewModelScope.launch { runCatching { p.startOffer(av1, hevc) }.onFailure { if (peer === p) fail("Не удалось начать сессию") } }
     }
 
     private fun listener(token: Int) = object : RtcPeer.Listener {
@@ -154,7 +156,12 @@ class ControllerViewModel(app: Application) : AndroidViewModel(app) {
                             if (token == generation) fail("Соединение потеряно")
                         }
                     }
-                    PeerConnection.PeerConnectionState.CONNECTED -> { dropJob?.cancel(); ui.update { it.copy(reconnecting = false) } }
+                    PeerConnection.PeerConnectionState.CONNECTED -> {
+                        dropJob?.cancel()
+                        val resuming = ui.value.reconnecting
+                        ui.update { it.copy(reconnecting = false) }
+                        if (resuming && ui.value.phase == Phase.LIVE) setProfile(ui.value.profile)
+                    }
                     else -> Unit
                 }
             }
@@ -177,6 +184,10 @@ class ControllerViewModel(app: Application) : AndroidViewModel(app) {
                             if (state.automatic && !state.reconnecting) {
                                 val next = adaptation.sample(state.profile, sample)
                                 if (next != state.profile) setProfile(next)
+                                else {
+                                    val limit = rate.sample(next, sample)
+                                    if (limit != state.ceilingKbps) sendQuality(next, limit)
+                                }
                             }
                         }
                     }
@@ -253,21 +264,21 @@ class ControllerViewModel(app: Application) : AndroidViewModel(app) {
     fun scroll(x: Float, y: Float, dx: Float, dy: Float) = input { Scroll(x, y, dx, dy, it) }
     fun global(a: GlobalAction) = input { Global(a, it) }
 
-    fun cycleQuality() {
-        val state = ui.value
+    fun chooseQuality(profile: Profile?) {
+        if (ui.value.phase != Phase.LIVE) return
         adaptation.reset()
-        val auto = !state.automatic && state.profile == Profile.SAVER
-        ui.update { it.copy(automatic = auto) }
-        setProfile(when {
-            auto -> Profile.BALANCED
-            state.automatic -> Profile.ULTRA
-            else -> Profile.entries[state.profile.ordinal + 1]
-        })
+        ui.update { it.copy(automatic = profile == null) }
+        setProfile(profile ?: ui.value.profile)
     }
 
     private fun setProfile(p: Profile) {
-        ui.update { it.copy(profile = p) }
-        peer?.send(Quality(p.kbps, p.fps, p.scale))
+        rate.reset(p)
+        sendQuality(p, p.kbps)
+    }
+
+    private fun sendQuality(p: Profile, limit: Int) {
+        ui.update { it.copy(profile = p, ceilingKbps = limit) }
+        peer?.send(Quality(limit, p.fps, p.scale))
     }
 
 }

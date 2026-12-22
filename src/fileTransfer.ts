@@ -27,9 +27,13 @@ const TIMEOUT = 60_000;
 
 type Phase = "offer" | "waiting" | "preparing" | "sending" | "receiving" | "checking" | "ready";
 type Info = { id: string; name: string; size: number };
+export type Source = Pick<File, "name" | "size" | "arrayBuffer"> & {
+  slice(start: number, end: number): Pick<Blob, "arrayBuffer">;
+  dispose?: () => void;
+};
 type Job = Info & {
   phase: Phase;
-  file?: File;
+  file?: Source;
   data?: Uint8Array<ArrayBuffer>;
   cursor: number;
   acknowledged: number;
@@ -51,6 +55,8 @@ export type FileView = {
   progress?: number;
   url?: string;
   notice?: string;
+  pending?: number;
+  nextName?: string;
 };
 
 function safeName(value: string) {
@@ -68,6 +74,28 @@ export function createTransfer(channel: FileChannel, update: (view: FileView) =>
   let timeout: ReturnType<typeof setTimeout> | undefined;
   let retry: ReturnType<typeof setTimeout> | undefined;
   let closed = false;
+  let queue: Source[] = [];
+  let waitingForRelease: string | undefined;
+  function publish(view: FileView) {
+    update({...view, pending: queue.length, nextName: queue[0]?.name});
+  }
+  function clearQueue() {
+    waitingForRelease = undefined;
+    for (const item of queue) item.dispose?.();
+    queue = [];
+  }
+  function next() {
+    if (closed || job || !queue.length) return;
+    waitingForRelease = undefined;
+    offer(queue.shift()!);
+  }
+  function enqueue(files: Source[]) {
+    if (closed || job || queue.length || !files.length) return;
+    if (files.length > 1000 || files.some(f => f.size > STREAM_LIMIT || safeName(f.name).length > 255))
+      return reset("До 1000 файлов, каждый до 16 ГиБ с именем до 255 символов");
+    queue = files.slice();
+    next();
+  }
 
   function report(j: Job) {
     const { phase, name, size, url } = j;
@@ -77,22 +105,27 @@ export function createTransfer(channel: FileChannel, update: (view: FileView) =>
       j.reportedAt = now;
     }
     const complete = phase === "sending" || j.sink ? j.acknowledged : j.cursor;
-    update({id: j.id, phase, name, size, url, progress: size ? complete / size : 0});
+    publish({id: j.id, phase, name, size, url, progress: size ? complete / size : 0});
   }
 
   function send(id: string, type: string, extra: Record<string, unknown> = {}) {
     channel.send("file:" + JSON.stringify({id, type, ...extra}));
   }
 
-  function reset(notice?: string, notify = false) {
+  function reset(notice?: string, notify = false, delivered = false) {
     const old = job;
     job = undefined;
+    old?.file?.dispose?.();
+    if (!delivered) clearQueue();
     clearTimeout(timeout);
     clearTimeout(retry);
     if (old?.sink) void old.sink.abort().catch(() => {});
     old?.hasher?.destroy();
     if (old?.url) URL.revokeObjectURL(old.url);
-    if (!closed) update({phase: "idle", notice});
+    if (!closed) publish({phase: "idle", notice});
+    if (notify && old?.phase === "ready") {
+      try { send(old.id, "released"); } catch { /* disconnected */ }
+    }
     if (notify && old && old.phase !== "ready") {
       try { send(old.id, "cancel"); } catch { /* disconnected */ }
     }
@@ -103,7 +136,7 @@ export function createTransfer(channel: FileChannel, update: (view: FileView) =>
     timeout = setTimeout(() => reset("Истекло время ожидания", true), TIMEOUT);
   }
 
-  function offer(file: File) {
+  function offer(file: Source) {
     if (closed || job) return;
     if (!crypto.subtle) return reset("Для проверки файла нужен HTTPS");
     if (file.size > STREAM_LIMIT) return reset("Файл больше 16 ГиБ");
@@ -188,6 +221,7 @@ export function createTransfer(channel: FileChannel, update: (view: FileView) =>
       // Read once, and hash exactly the bytes that will be sent.
       const bytes = new Uint8Array(await j.file!.arrayBuffer());
       if (job !== j) return;
+      j.file?.dispose?.();
       j.file = undefined;
       if (bytes.length !== j.size) throw new Error();
       const hash = await digest(bytes);
@@ -233,9 +267,10 @@ export function createTransfer(channel: FileChannel, update: (view: FileView) =>
     try { m = JSON.parse(frame.slice(5)); } catch { return; }
     if (!m || typeof m.id !== "string" || !/^[0-9a-f-]{36}$/.test(m.id)) return;
     const j = job;
+    if (m.type === "released" && m.id === waitingForRelease) return next();
     if (m.type === "offer") {
       if (m.id === j?.id) return;
-      if (j || !crypto.subtle || typeof m.name !== "string" || m.name.length > 255 ||
+      if (j || queue.length || !crypto.subtle || typeof m.name !== "string" || m.name.length > 255 ||
           typeof m.size !== "number" || !Number.isSafeInteger(m.size) || m.size < 0 || m.size > STREAM_LIMIT || (m.size > MAX_BYTES && m.stream !== true)) {
         try { send(m.id, "cancel"); } catch { /* disconnected */ }
         return;
@@ -248,8 +283,12 @@ export function createTransfer(channel: FileChannel, update: (view: FileView) =>
     if (!j || j.id !== m.id || j.phase === "ready") return;
     if (m.type === "cancel") return reset("Собеседник отклонил или отменил передачу");
     if (m.type === "accept" && j.phase === "waiting") return void prepare(j);
-    if (m.type === "done" && j.phase === "checking" && j.hash && m.hash === j.hash)
-      return reset("Собеседник получил файл. SHA-256 совпал");
+    if (m.type === "done" && j.phase === "checking" && j.hash && m.hash === j.hash) {
+      if (queue.length && j.size <= MAX_BYTES) waitingForRelease = j.id;
+      reset("Собеседник получил файл. SHA-256 совпал", false, true);
+      if (!waitingForRelease) next();
+      return;
+    }
     if (m.type === "ack" && j.phase === "sending" && typeof m.offset === "number" &&
         Number.isSafeInteger(m.offset) && m.offset % CHUNK === 0 &&
         m.offset > j.acknowledged && m.offset <= j.cursor) {
@@ -303,7 +342,12 @@ export function createTransfer(channel: FileChannel, update: (view: FileView) =>
 
   const unsubscribe = channel.subscribe(receive);
   return {
-    offer, accept,
+    offer, accept, enqueue, next,
+    clearQueue: () => {
+      clearQueue();
+      if (job) { job.reportedAt = undefined; report(job); }
+      else if (!closed) publish({phase:"idle"});
+    },
     cancel: (id: string | undefined) => {
       if (job && job.id === id) reset(job.phase === "ready" ? undefined : "Передача отменена", true);
     },

@@ -90,7 +90,7 @@ def measure(browser, size, seconds, fps, paced):
         }""")
         sink = viewer.evaluate("""() => {
             const {received, removed, errors} = perfProbe;
-            return {received, removed, errors};
+            return {received, removed, errors, decodedMarkers: perfProbe.decodedMarkers, tapFailed: perfProbe.tapFailed};
         }""")
         if errors or not source["ended"] or first["id"] != last["id"]:
             raise RuntimeError(f"Page error, active source or stream replacement: {errors}")
@@ -110,7 +110,9 @@ def measure(browser, size, seconds, fps, paced):
         stats_sec = (last["timestamp"] - first["timestamp"]) / 1000
         if stats_sec <= 0 or last["frames"] <= first["frames"]:
             raise RuntimeError("No new decoded video frames")
+        tap = {seq for seq, _ in sink["decodedMarkers"] if seq in sent}
         return {
+            "unique_before_compositor_fps": round(len(tap) / elapsed, 2) if tap and not sink.get("tapFailed") else None,
             "clock": "vsync" if paced else "timer",
             "unique_per_second": [sum(start+1000*i <= t < start+1000*(i+1) for t in observed.values())
                                   for i in range(math.floor(elapsed))],

@@ -88,3 +88,50 @@ class AutoQuality {
         probeLeft = 0
     }
 }
+
+/** One governor per receiver. Native congestion control still owns the actual send rate. */
+internal class RateCeiling {
+    private var limit = 0
+    private var stressed = 0
+    private var clean = 0
+    private var route = ""
+    private var codec = ""
+
+    fun reset(profile: Profile) {
+        limit = profile.kbps
+        stressed = 0
+        clean = 0
+        route = ""
+        codec = ""
+    }
+
+    fun sample(profile: Profile, stats: LinkStats): Int {
+        if (limit == 0) reset(profile)
+        if (route != stats.route || codec != stats.codec) {
+            stressed = 0
+            clean = 0
+            route = stats.route
+            codec = stats.codec
+        }
+        if (stats.packets < 20 || stats.lossPct !in 0f..100f || stats.rttMs <= 0) {
+            stressed = 0
+            clean = 0
+            return limit
+        }
+        val queue = stats.sendQueueMs
+        val jitter = stats.jitterBufferMs
+        val pressure = stats.lossPct >= 1.5f || (queue ?: 0) >= 35 || (jitter ?: 0) >= 90
+        val stable = stats.lossPct < .5f && stats.rttMs <= 120 && jitter != null && jitter < 60 &&
+            (queue ?: 0) < 20 && stats.kbps >= limit * .70 && (stats.freezes ?: 0) == 0
+        stressed = if (pressure) stressed + 1 else 0
+        clean = if (stable) clean + 1 else 0
+        if (stressed >= 2) {
+            limit = maxOf(profile.kbps / 2, limit * 80 / 100)
+            stressed = 0
+        } else if (clean >= 8) {
+            limit = minOf(profile.kbps, limit * 112 / 100)
+            clean = 0
+        }
+        return limit
+    }
+}

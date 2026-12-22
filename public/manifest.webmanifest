@@ -1,0 +1,14 @@
+{
+  "name": "Smartdistance — удалённая помощь",
+  "short_name": "Smartdistance",
+  "lang": "ru",
+  "id": "/",
+  "start_url": "/",
+  "scope": "/",
+  "display": "standalone",
+  "background_color": "#f1f5f9",
+  "theme_color": "#112944",
+  "icons": [
+    {"src": "/smartdistance.svg", "sizes": "any", "type": "image/svg+xml"}
+  ]
+}

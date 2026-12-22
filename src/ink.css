@@ -27,3 +27,9 @@
 .ink-tools > button[aria-pressed="true"] { color: #fff; background: #2355df; border-color: #2355df; }
 .ink-tools > button:focus-visible { outline: 3px solid #245cf2; outline-offset: 2px; }
 .ink-tools > button:disabled { cursor: default; }
+@media (max-width: 520px) {
+  .ink-tools { gap: 4px; }
+  .ink-tools > button { padding-inline: 6px; font-size: 13px; }
+  .ink-tools > button[aria-pressed] { min-width: 82px; }
+  .ink-tools > button[aria-pressed] > svg { display: none; }
+}

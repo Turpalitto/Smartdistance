@@ -1,10 +1,13 @@
 package com.remotedroid.core
 
-internal fun codecRank(name: String, hardwareAv1: Boolean): Int = when {
+internal fun isHevc(name: String) = name.equals("H265", true) || name.equals("HEVC", true)
+
+internal fun codecRank(name: String, hardwareAv1: Boolean, hardwareHevc: Boolean = false): Int = when {
     hardwareAv1 && name.equals("AV1", true) -> 0
-    name.equals("H264", true) -> 1
-    name.equals("AV1", true) -> 3
-    else -> 2
+    hardwareHevc && isHevc(name) -> 1
+    name.equals("H264", true) -> 2
+    name.equals("AV1", true) || isHevc(name) -> 4
+    else -> 3
 }
 
 // Require both RTT and receiver buffering to grow across three intervals.

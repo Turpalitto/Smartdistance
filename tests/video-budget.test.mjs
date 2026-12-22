@@ -54,3 +54,10 @@ test("stats use selected pair and cumulative counter deltas, reject stale route"
   assert.equal(s.read(report(3000,300,180,"b")),undefined);
   assert.equal(s.read(report(4000,10,5,"b")),undefined);
 });
+
+test("long stable routes do not collapse to the minimum bitrate", () => {
+  const b = new VideoBudget(1280*720);
+  const initial = b.bitrate;
+  for(let i=0;i<60;i++) b.sample({...clean,rtt:.29});
+  assert.equal(b.bitrate,initial);
+});

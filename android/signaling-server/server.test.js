@@ -109,3 +109,13 @@ test("capacity rejects excess sockets without disrupting active clients", {timeo
   a.send('{"type":"register"}');
   assert.equal(JSON.parse((await once(a,"message"))[0]).type,"registered");
 });
+
+test("HEVC capability requires an explicit boolean from the accepting host", {timeout:3000}, async t => {
+  for (const flag of [true, false, "true", undefined]) {
+    const [a,b] = await setup(t);
+    a.send("connect",b.id,{pass:"123456"});
+    await b.read();
+    b.send("accepted",a.id,{hevc:flag});
+    assert.equal((await a.read()).hevc, flag === true);
+  }
+});

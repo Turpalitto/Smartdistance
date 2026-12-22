@@ -105,3 +105,34 @@ for (const fault of ["hash","offset"]) {
     assert.match(b.view.notice, fault==="hash" ? /сумма/ : /Ошибка/);
   });
 }
+
+test("queue waits for release and requires a separate acceptance", async t => {
+  const [a,b] = pair(t);
+  a.transfer.enqueue([new File(["1"],"one"),new File(["2"],"two"),new File(["3"],"three")]);
+  await until(() => b.view.phase === "offer");
+  assert.equal(a.view.pending,2);
+  b.transfer.accept(b.view.id);
+  await until(() => b.view.phase === "ready" && a.view.phase === "idle");
+  assert.equal(a.frames.filter(m=>m.type==="offer").length,1);
+  b.transfer.cancel(b.view.id);
+  await until(() => b.view.phase === "offer");
+  assert.equal(b.view.name,"two");
+  assert.equal(a.view.pending,1);
+  b.transfer.cancel(b.view.id);
+  await until(() => a.view.phase === "idle");
+  assert.equal(a.view.pending,0);
+  assert.equal(a.frames.filter(m=>m.type==="offer").length,2);
+});
+
+test("clearing queue leaves current transfer intact", async t => {
+  const [a,b] = pair(t);
+  a.transfer.enqueue([new File(["A"],"a"),new File(["B"],"b")]);
+  a.transfer.clearQueue();
+  await until(()=>b.view.phase==="offer");
+  b.transfer.accept(b.view.id);
+  await until(()=>b.view.phase==="ready");
+  assert.equal(await (await fetch(b.view.url)).text(),"A");
+  b.transfer.cancel(b.view.id);
+  await sleep(20);
+  assert.equal(a.frames.filter(m=>m.type==="offer").length,1);
+});

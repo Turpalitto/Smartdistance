@@ -46,7 +46,8 @@ export class VideoBudget {
     // Leave room for RTP overhead, audio and interactive messages.
     const estimate = s.available != null && Number.isFinite(s.available) && s.available > 0
       ? Math.max(300_000, Math.round(s.available * .8)) : undefined;
-    const pressure = (s.rtt ?? 0) >= .25 || (s.queue ?? 0) >= .05 ||
+    // A long but stable route is not evidence of congestion.
+    const pressure = (s.queue ?? 0) >= .05 ||
       s.cpu || (s.encode ?? 0) >= .018 || this.rising >= 2;
     if (pressure || (estimate != null && estimate < this.rate * .85)) {
       this.rate = Math.max(300_000, Math.round(Math.min(this.rate * .78, estimate ?? Infinity)));

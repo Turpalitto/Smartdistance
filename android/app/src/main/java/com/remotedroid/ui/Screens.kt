@@ -315,15 +315,25 @@ private fun HostTab(host: HostUi, a11y: Boolean, a: HomeActions, notifications: 
                     }
                 }
             }
-            host.receipt?.let { receipt ->
-                item {
-                    Card(Modifier.fillMaxWidth(), colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.secondaryContainer)) {
-                        Column(Modifier.padding(18.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                            Text("Последний сеанс · ${receipt.seconds / 60} мин ${receipt.seconds % 60} с", fontWeight = FontWeight.Bold)
+            if (host.history.isNotEmpty()) item {
+                var expanded by remember { mutableStateOf(false) }
+                Card(Modifier.fillMaxWidth(), colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.secondaryContainer)) {
+                    Column(Modifier.padding(18.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                        Text("Журнал сеансов", fontWeight = FontWeight.Bold)
+                        Text("До 20 последних сеансов в памяти приложения", style = MaterialTheme.typography.bodySmall)
+                        host.history.take(if (expanded) 20 else 1).forEach { receipt ->
+                            androidx.compose.material3.HorizontalDivider()
+                            val time = java.text.DateFormat.getDateTimeInstance(
+                                java.text.DateFormat.SHORT, java.text.DateFormat.SHORT
+                            ).format(java.util.Date(receipt.endedAt))
+                            Text("$time · ${receipt.seconds / 60} мин ${receipt.seconds % 60} с", fontWeight = FontWeight.SemiBold)
                             Text(receipt.reason)
-                            if (BuildConfig.ASSISTED) Text("Принято команд за сеанс · ${receipt.actions}")
-                            Text("Одноразовый пароль заменён", style = MaterialTheme.typography.bodySmall)
+                            if (BuildConfig.ASSISTED) Text("Принято команд · ${receipt.actions}")
                         }
+                        if (host.history.size > 1) TextButton({ expanded = !expanded }) {
+                            Text(if (expanded) "Свернуть" else "Все сеансы (${host.history.size})")
+                        }
+                        TextButton({ com.remotedroid.host.HostService.clearHistory() }) { Text("Очистить журнал") }
                     }
                 }
             }

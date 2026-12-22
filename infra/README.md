@@ -19,9 +19,11 @@ cp .env.example .env
 node --test issuer.test.mjs
 node --env-file=.env config.mjs init
 node --env-file=.env config.mjs
+node --env-file=.env preflight.mjs
 docker compose config --quiet
 docker compose up -d --build
 docker compose ps
+node --env-file=.env preflight.mjs --live
 ```
 
 Команда init создаёт секрет в закрытом каталоге .secrets и отказывается перезаписывать файл. Не отправляйте его в Git или клиентам. При ротации остановите стек, перенесите старый файл в защищённый архив, повторите init и пересоздайте контейнеры. Выданные ранее данные перестанут работать.
