@@ -4,9 +4,30 @@ import {Activity} from "lucide-react";
 type Snapshot = { codec:string; size:string; route:string; rtt:string; fps:string; rate:string; dropped:string };
 const missing = "—";
 
-export function VideoStats({pc}: {pc: RTCPeerConnection}) {
+export function VideoStats({pc, video}: {pc: RTCPeerConnection; video: React.RefObject<HTMLVideoElement | null>}) {
   const [values,set] = useState<Snapshot>();
   const [open,toggle] = useState(false);
+  const [presented,showFps] = useState(missing);
+  useEffect(() => {
+    const player = video.current;
+    showFps(missing);
+    if (!open || !player?.requestVideoFrameCallback) return;
+    let frames = 0, start = performance.now();
+    const count: VideoFrameRequestCallback = (_, meta) => {
+      frames = meta.presentedFrames;
+      handle = player.requestVideoFrameCallback(count);
+    };
+    let handle = player.requestVideoFrameCallback(count);
+    let previous: number | undefined;
+    const interval = window.setInterval(() => {
+      const now = performance.now(), elapsed = now - start;
+      const valid = !document.hidden && previous != null && frames >= previous && elapsed > 0 && elapsed < 2500;
+      showFps(valid ? ((frames - previous!) * 1000 / elapsed).toFixed(1) : missing);
+      start = now;
+      previous = document.hidden || !frames ? undefined : frames;
+    }, 1000);
+    return () => { player.cancelVideoFrameCallback(handle); window.clearInterval(interval); };
+  },[pc,open,video]);
   useEffect(() => {
     if (!open) return;
     let cancelled = false, timer: number;
@@ -50,7 +71,7 @@ export function VideoStats({pc}: {pc: RTCPeerConnection}) {
       <Activity size={18}/>Статистика видео
     </button>
     {open && (values ? <dl>
-      {Object.entries({"Декодировано, FPS":values.fps,"Поток, Мбит/с":values.rate,
+      {Object.entries({"На вывод, FPS":presented,"Декодировано, FPS":values.fps,"Поток, Мбит/с":values.rate,
         "Связь, RTT":values.rtt,"Разрешение":values.size,"Кодек":values.codec,
         "Маршрут":values.route,"Пропущено за интервал":values.dropped}).map(([label,value]) =>
           <div key={label}><dt>{label}</dt><dd>{value}</dd></div>)}

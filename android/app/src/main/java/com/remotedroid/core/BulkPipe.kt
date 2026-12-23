@@ -25,10 +25,13 @@ private const val REQUEST_PREFIX = 9
 private const val PREFIX_HASH = 10
 private const val READY = 11
 
+data class BulkItem(val name: String, val size: Long, val open: () -> InputStream)
+
 enum class BulkPhase { IDLE, ASK, WAIT, SEND, RECEIVE, VERIFY, CHECK, COPY }
 data class BulkState(
     val phase: BulkPhase = BulkPhase.IDLE,
     val id: UUID = UUID(0, 0), val name: String = "", val size: Long = 0,
+    val position: Int = 0, val total: Int = 0,
     val offset: Long = 0, val resumable: Boolean = false, val held: Boolean = false, val notice: String = "",
 )
 
@@ -42,6 +45,8 @@ class BulkPipe(private val transmit: (ByteArray) -> Boolean) {
         get() = current.value
         set(value) { current.value = value }
     private val jobs = Channel<() -> Unit>(48)
+    private var batch = emptyList<BulkItem>()
+    private var completion: CompletableDeferred<Unit>? = null
     private var source: (() -> InputStream)? = null
     private var input: DataInputStream? = null
     private var output: OutputStream? = null
@@ -78,17 +83,24 @@ class BulkPipe(private val transmit: (ByteArray) -> Boolean) {
         if (id == s.id) cancelled = id
         enqueue { if (id == s.id) stop("Передача отменена") }
     }
-    private fun clear(text: String) {
+    private fun clear(text: String, advance: Boolean = false) {
         runCatching { input?.close() }
         runCatching { output?.close() }
         input = null
         source = null
         partial = null
         destination = null
-        cancelled = null
         output = null
         digest.reset()
         confirmed = 0L
+        if (advance && s.position < batch.size && cancelled != s.id && workerActive()) {
+            begin(s.position)
+            return
+        }
+        cancelled = null
+        batch = emptyList()
+        completion?.complete(Unit)
+        completion = null
         s = BulkState(notice = text)
     }
     private fun stop(reason: String) {
@@ -109,11 +121,36 @@ class BulkPipe(private val transmit: (ByteArray) -> Boolean) {
         check(transmit(frame.array()))
     }
 
-    fun offer(name: String, length: Long, open: () -> InputStream) = enqueue {
-        if (s.phase != BulkPhase.IDLE || length !in 1..BULK_MAX) return@enqueue
-        source = open
-        s = BulkState(BulkPhase.WAIT, UUID.randomUUID(), safe(name), length)
-        send(OFFER, length, s.name.toByteArray())
+    private fun workerActive() = worker.isActive
+
+    fun offer(name: String, length: Long, open: () -> InputStream) {
+        offerBatch(listOf(BulkItem(name, length, open)))
+    }
+
+    // The returned deferred also owns the lifetime of a staged ZIP.
+    fun offerBatch(items: List<BulkItem>): Deferred<Unit> {
+        require(items.size in 1..1000 && items.all { it.size in 1..BULK_MAX })
+        val snapshot = items.toList()
+        val done = CompletableDeferred<Unit>()
+        val registration = worker.invokeOnCompletion { done.complete(Unit) }
+        done.invokeOnCompletion { registration.dispose() }
+        enqueue {
+            if (s.phase != BulkPhase.IDLE) done.completeExceptionally(IllegalStateException("Канал занят"))
+            else {
+                batch = snapshot
+                completion = done
+                begin(0)
+            }
+        }
+        return done
+    }
+
+    private fun begin(index: Int) {
+        val item = batch[index]
+        source = item.open
+        s = BulkState(BulkPhase.WAIT, UUID.randomUUID(), safe(item.name), item.size,
+            position = index + 1, total = batch.size)
+        send(OFFER, item.size, s.name.toByteArray())
     }
     fun accept(id: UUID, open: () -> OutputStream) = enqueue {
         if (s.phase != BulkPhase.ASK || s.id != id) return@enqueue
@@ -278,7 +315,7 @@ class BulkPipe(private val transmit: (ByteArray) -> Boolean) {
                     }
                     else -> stop("Неверная последовательность блоков.")
                 }
-                BulkPhase.VERIFY -> if (op == DONE && n == s.size) clear("Доставка подтверждена · SHA-256 совпал")
+                BulkPhase.VERIFY -> if (op == DONE && n == s.size) clear("Доставка подтверждена · SHA-256 совпал", advance = true)
                 else -> Unit
             }
         }

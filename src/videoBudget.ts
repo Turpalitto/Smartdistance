@@ -9,6 +9,7 @@ export type VideoSample = {
   queue?: number;
   encode?: number;
   cpu: boolean;
+  encodedFps?: number;
 };
 
 export class VideoBudget {
@@ -100,8 +101,45 @@ export class VideoSampler {
       available: number(pair,"availableOutgoingBitrate"),
       sent: now.bytes != null && old.bytes != null && now.bytes >= old.bytes ?
         (now.bytes - old.bytes) * 8000 / (time - old.time) : undefined, cpu: stream.qualityLimitationReason === "cpu",
+      encodedFps: (now.frames - old.frames) * 1000 / (time - old.time),
       encode: average(now.encodeTime, old.encodeTime, now.frames - old.frames),
       queue: average(now.sendDelay, old.sendDelay, packets - old.packets)};
+  }
+}
+
+// Allow sustained high-resolution motion to trade pixels for frame time.
+// Keep the original track, masks and local preview untouched.
+export class MotionScale {
+  private pressure = 0;
+  private stable = 0;
+  private scale = 1;
+  private route?: string;
+  reset() { this.pressure = this.stable = 0; }
+
+  sample(sample: VideoSample | undefined, motion: boolean, pixels: number) {
+    if (!motion || pixels <= 1280 * 720) {
+      this.reset();
+      return this.scale = 1;
+    }
+    if (sample?.route !== this.route) {
+      this.route = sample?.route;
+      this.reset();
+    }
+    if (!sample || sample.packets < 20 || (sample.encodedFps ?? 0) < 10) {
+      this.reset();
+      return this.scale;
+    }
+    const hot = sample.cpu || (sample.encode ?? 0) > .0167;
+    this.pressure = hot ? this.pressure + 1 : 0;
+    this.stable = !hot && (sample.encode ?? Infinity) < .011 ? this.stable + 1 : 0;
+    if (this.pressure >= 3) {
+      this.scale = Math.min(1.5, Math.sqrt(pixels / (1280 * 720)));
+      this.reset();
+    } else if (this.stable >= 12) {
+      this.scale = 1;
+      this.reset();
+    }
+    return this.scale;
   }
 }
 
@@ -109,18 +147,20 @@ export class VideoSampler {
 export function tuneVideo(pc: RTCPeerConnection, active: () => boolean) {
   let stopped = false, timer: ReturnType<typeof setTimeout>;
   const sampler = new VideoSampler();
+  const scaling = new MotionScale();
+  let lastScale = 1;
   let budget: VideoBudget | undefined, applied = 0, lastPreference = "";
   async function tick() {
     try {
       if (stopped || !active()) return;
       if (pc.connectionState !== "connected") {
-        sampler.reset();
+        sampler.reset(); scaling.reset();
         budget?.resetEvidence();
         return;
       }
       const sender = pc.getSenders().find(s => s.track?.kind === "video");
       if (!sender?.track || !sender.track.enabled) {
-        sampler.reset();
+        sampler.reset(); scaling.reset();
         budget?.resetEvidence();
         return;
       }
@@ -131,16 +171,19 @@ export function tuneVideo(pc: RTCPeerConnection, active: () => boolean) {
       if (!sample) budget.resetEvidence();
       const rate = sample ? budget.sample(sample) : budget.bitrate;
       const preference = sender.track.contentHint === "motion" ? "maintain-framerate" : "maintain-resolution";
-      if (applied && Math.abs(rate - applied) / applied < .08 && preference === lastPreference) return;
+      const scale = scaling.sample(sample, preference === "maintain-framerate", width * height);
+      if (scale === lastScale && applied && Math.abs(rate - applied) / applied < .08 && preference === lastPreference) return;
       const params = sender.getParameters();
       if (params.encodings.length !== 1) return;
       params.degradationPreference = preference;
       params.encodings[0].maxBitrate = rate;
+      if (scale !== lastScale) params.encodings[0].scaleResolutionDownBy = scale;
       await sender.setParameters(params);
+      lastScale = scale;
       applied = rate;
       lastPreference = preference;
     } catch {
-      sampler.reset();
+      sampler.reset(); scaling.reset();
       budget?.resetEvidence();
       // Leave existing WebRTC parameters in place if tuning is unavailable.
     }

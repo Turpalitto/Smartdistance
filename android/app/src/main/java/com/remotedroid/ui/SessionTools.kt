@@ -220,21 +220,51 @@ private fun Board(c: Collaboration, t: Transfer) {
 private fun BulkPanel(c: Collaboration, pipe: BulkPipe, state: BulkState) {
     val resolver = LocalContext.current.contentResolver
     var accepting by rememberSaveable { mutableStateOf<String?>(null) }
-    val choose = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
-        if (uri != null && uri.scheme == "content") c.scope.launch {
+    val cache = LocalContext.current.cacheDir
+    LaunchedEffect(cache) { withContext(Dispatchers.IO) { FolderCache.clean(cache) } }
+    var preparing by remember(pipe) { mutableStateOf<Job?>(null) }
+    var folder by remember(pipe) { mutableStateOf<android.net.Uri?>(null) }
+    val choose = rememberLauncherForActivityResult(ActivityResultContracts.OpenMultipleDocuments()) { files ->
+        if (files.isNotEmpty()) c.scope.launch {
             c.notice = ""
             try {
-                val (name, size) = withContext(Dispatchers.IO) {
-                    requireNotNull(resolver.query(uri, arrayOf(OpenableColumns.DISPLAY_NAME, OpenableColumns.SIZE),
-                        null, null, null)).use {
-                        require(it.moveToFirst() && !it.isNull(1))
-                        (it.getString(0) ?: "file.bin") to it.getLong(1)
+                val batch = withContext(Dispatchers.IO) { resolver.selectedFiles(files) }
+                pipe.offerBatch(batch).await()
+            } catch (e: CancellationException) { throw e }
+            catch (_: Exception) { c.notice = "Проверьте канал и выбор. До 1000 файлов по 1 байт – 16 ГиБ." }
+        }
+    }
+    val directory = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocumentTree()) { folder = it }
+    folder?.let { tree ->
+        AlertDialog(
+            onDismissRequest = { folder = null },
+            title = { Text("Отправить всю папку?") },
+            text = { Text("В ZIP попадут все вложенные файлы, включая скрытые. До 10 000 элементов и 16 ГиБ. Для временной копии нужно место на телефоне.") },
+            dismissButton = { TextButton({ folder = null }) { Text("Отмена") } },
+            confirmButton = { TextButton({
+                folder = null
+                preparing = c.scope.launch {
+                    var temp: java.io.File? = null
+                    c.notice = ""
+                    try {
+                        val zip = withContext(Dispatchers.IO) {
+                            val entries = resolver.selectedFolder(tree)
+                            val file = FolderCache.create(cache)
+                            temp = file
+                            packFolder(entries, file)
+                            file
+                        }
+                        preparing = null
+                        pipe.offerBatch(listOf(BulkItem("Папка.zip", zip.length()) { zip.inputStream() })).await()
+                    } catch (e: CancellationException) { throw e }
+                    catch (_: Exception) { c.notice = "Проверьте свободное место, доступ к файлам, имена и размер папки." }
+                    finally {
+                        temp?.delete()
+                        preparing = null
                     }
                 }
-                if (size !in 1..BULK_MAX) c.notice = "Выберите файл от 1 байта до 16 ГиБ"
-                else pipe.offer(name, size) { requireNotNull(resolver.openInputStream(uri)) }
-            } catch (_: Exception) { c.notice = "Не удалось узнать размер. Выберите локальный файл." }
-        }
+            }) { Text("Упаковать и отправить") } }
+        )
     }
     var prefixUri by rememberSaveable { mutableStateOf<String?>(null) }
     val save = rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument("application/octet-stream")) { uri ->
@@ -262,7 +292,13 @@ private fun BulkPanel(c: Collaboration, pipe: BulkPipe, state: BulkState) {
     val formatted = android.text.format.Formatter.formatFileSize(LocalContext.current, state.size)
     when (state.phase) {
         BulkPhase.IDLE -> {
-            OutlinedButton({ if (c.pause(true)) choose.launch(arrayOf("*/*")) }) { Text("Отправить файл · до 16 ГиБ") }
+            if (preparing != null) {
+                TextButton({ preparing?.cancel() }) { Text("Создаём ZIP · отменить") }
+            } else Row(Modifier.horizontalScroll(rememberScrollState())) {
+                OutlinedButton({ if (c.pause(true)) choose.launch(arrayOf("*/*")) }) { Text("Файлы · до 16 ГиБ") }
+                Spacer(Modifier.width(8.dp))
+                OutlinedButton({ if (c.pause(true)) directory.launch(null) }) { Text("Папка ZIP") }
+            }
             if (state.notice.isNotEmpty()) Text(state.notice)
         }
         BulkPhase.ASK -> AlertDialog(
@@ -297,13 +333,14 @@ private fun BulkPanel(c: Collaboration, pipe: BulkPipe, state: BulkState) {
                 state.phase == BulkPhase.SEND -> "Отправка"
                 else -> "Получение"
             }
+            if (state.total > 1) Text("Очередь ${state.position} из ${state.total} · ${state.name}")
             Text("$label · ${100L * state.offset / state.size}% · $formatted")
             LinearProgressIndicator(progress = { state.offset.toFloat() / state.size }, modifier = Modifier.fillMaxWidth())
             Row {
                 if (state.phase == BulkPhase.SEND) TextButton({ pipe.pause(state.id, !state.held) }) {
                     Text(if (state.held) "Продолжить" else "Пауза")
                 }
-                TextButton({ pipe.cancel(state.id) }) { Text("Отменить") }
+                TextButton({ pipe.cancel(state.id) }) { Text(if (state.total > 1) "Отменить очередь" else "Отменить") }
             }
         }
     }

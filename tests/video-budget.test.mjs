@@ -61,3 +61,20 @@ test("long stable routes do not collapse to the minimum bitrate", () => {
   for(let i=0;i<60;i++) b.sample({...clean,rtt:.29});
   assert.equal(b.bitrate,initial);
 });
+
+import {MotionScale} from "../src/videoBudget.ts";
+test("scale only sustained encoder pressure during high resolution motion", () => {
+  const scale = new MotionScale(), pixels = 1920*1080;
+  const hot = {...clean,encodedFps:36,encode:.021};
+  for(let i=0;i<5;i++) assert.equal(scale.sample(hot,false,pixels),1);
+  for(let i=0;i<5;i++) assert.equal(scale.sample(hot,true,1280*720),1);
+  assert.equal(scale.sample(hot,true,pixels),1);
+  assert.equal(scale.sample(hot,true,pixels),1);
+  assert.equal(scale.sample(undefined,true,pixels),1);
+  for(let i=0;i<2;i++) assert.equal(scale.sample(hot,true,pixels),1);
+  assert.equal(scale.sample(hot,true,pixels),1.5);
+  for(let i=0;i<11;i++) assert.equal(scale.sample({...clean,encodedFps:60},true,pixels),1.5);
+  assert.equal(scale.sample({...clean,encodedFps:60},true,pixels),1);
+  for(let i=0;i<3;i++) scale.sample(hot,true,pixels);
+  assert.equal(scale.sample(hot,false,pixels),1);
+});

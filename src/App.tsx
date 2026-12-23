@@ -274,7 +274,7 @@ function App() {
               Показать экран
             </button>
           )}
-          {r.stream && r.videoPeer && <VideoStats pc={r.videoPeer}/>}
+          {r.stream && r.videoPeer && <VideoStats pc={r.videoPeer} video={video}/>}
           {r.voicePeer && r.voiceConnection && (
             <Voice key={r.other} peer={r.voicePeer} connection={r.voiceConnection} outgoing={r.outgoing}/>
           )}
