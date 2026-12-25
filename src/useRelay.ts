@@ -1,3 +1,4 @@
+import { setPlayout } from "./playout";
 import { defaultIce, exchangeTicket, peerOptions, selfHosted, sessionLink } from "./SessionLink";
 import { tuneVideo } from "./videoBudget";
 import { useEffect, useRef, useState } from "react";
@@ -121,10 +122,7 @@ export function useRelay(notify: (s: string) => void) {
         media.current = m;
         m.on("stream", (s) => {
           if (media.current !== m) return;
-          for (const receiver of m.peerConnection.getReceivers()) {
-            if (receiver.track.kind !== "video" || !("jitterBufferTarget" in receiver)) continue;
-            try { receiver.jitterBufferTarget = 0; } catch { /* browser controls playout */ }
-          }
+          for (const receiver of m.peerConnection.getReceivers()) setPlayout(receiver,0);
           setStream(s);
         });
         m.on("close", () => {

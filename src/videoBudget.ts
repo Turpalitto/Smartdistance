@@ -48,13 +48,13 @@ export class VideoBudget {
     const estimate = s.available != null && Number.isFinite(s.available) && s.available > 0
       ? Math.max(300_000, Math.round(s.available * .8)) : undefined;
     // A long but stable route is not evidence of congestion.
-    const pressure = (s.queue ?? 0) >= .05 ||
-      s.cpu || (s.encode ?? 0) >= .018 || this.rising >= 2;
+    // MotionScale handles encoder pressure. Repeated CPU-only cuts destroy text quality.
+    const pressure = (s.queue ?? 0) >= .05 || this.rising >= 2;
     if (pressure || (estimate != null && estimate < this.rate * .85)) {
       this.rate = Math.max(300_000, Math.round(Math.min(this.rate * .78, estimate ?? Infinity)));
       this.clean = this.rising = 0;
     } else {
-      const stable = s.rtt != null && s.rtt > 0 && s.rtt < .12 &&
+      const stable = !s.cpu && s.rtt != null && s.rtt > 0 && s.rtt < .12 &&
         s.queue != null && s.queue < .025 && (s.encode == null || s.encode < .014) &&
         estimate != null && estimate >= this.rate * 1.2 &&
         s.sent != null && s.sent >= this.rate * .75;
@@ -148,7 +148,7 @@ export function tuneVideo(pc: RTCPeerConnection, active: () => boolean) {
   let stopped = false, timer: ReturnType<typeof setTimeout>;
   const sampler = new VideoSampler();
   const scaling = new MotionScale();
-  let lastScale = 1;
+  let lastScale = 1, pixels = 0;
   let budget: VideoBudget | undefined, applied = 0, lastPreference = "";
   async function tick() {
     try {
@@ -165,7 +165,13 @@ export function tuneVideo(pc: RTCPeerConnection, active: () => boolean) {
         return;
       }
       const {width = 1280, height = 720} = sender.track.getSettings();
-      budget ??= new VideoBudget(width * height);
+      if (!budget || pixels !== width * height) {
+        pixels = width * height;
+        budget = new VideoBudget(pixels);
+        applied = 0;
+        sampler.reset();
+        scaling.reset();
+      }
       const sample = sampler.read(await sender.getStats());
       if (stopped || !active() || !sender.track?.enabled) return;
       if (!sample) budget.resetEvidence();
@@ -178,8 +184,17 @@ export function tuneVideo(pc: RTCPeerConnection, active: () => boolean) {
       params.degradationPreference = preference;
       params.encodings[0].maxBitrate = rate;
       if (scale !== lastScale) params.encodings[0].scaleResolutionDownBy = scale;
-      await sender.setParameters(params);
-      lastScale = scale;
+      try {
+        await sender.setParameters(params);
+        lastScale = scale;
+      } catch (error) {
+        // An implementation may support bitrate caps but reject spatial scaling.
+        if (scale === lastScale || stopped || !active() || !sender.track?.enabled) throw error;
+        const fallback = sender.getParameters();
+        if (fallback.encodings.length !== 1) return;
+        fallback.encodings[0].maxBitrate = rate;
+        await sender.setParameters(fallback);
+      }
       applied = rate;
       lastPreference = preference;
     } catch {

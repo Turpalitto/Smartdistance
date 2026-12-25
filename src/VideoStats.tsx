@@ -1,12 +1,14 @@
-import {useEffect, useState} from "react";
+import {Playout, setPlayout} from "./playout";
+import {useEffect, useRef, useState} from "react";
 import {Activity} from "lucide-react";
 
-type Snapshot = { codec:string; size:string; route:string; rtt:string; fps:string; rate:string; dropped:string };
+type Snapshot = { loss:string; delay:string; target:string; jitter:string; codec:string; size:string; route:string; rtt:string; fps:string; rate:string; dropped:string };
 const missing = "—";
 
 export function VideoStats({pc, video}: {pc: RTCPeerConnection; video: React.RefObject<HTMLVideoElement | null>}) {
   const [values,set] = useState<Snapshot>();
   const [open,toggle] = useState(false);
+  const expanded = useRef(false);
   const [presented,showFps] = useState(missing);
   useEffect(() => {
     const player = video.current;
@@ -29,20 +31,28 @@ export function VideoStats({pc, video}: {pc: RTCPeerConnection; video: React.Ref
     return () => { player.cancelVideoFrameCallback(handle); window.clearInterval(interval); };
   },[pc,open,video]);
   useEffect(() => {
-    if (!open) return;
+    const policy = new Playout();
+    const receiver = pc.getReceivers().find(r => r.track.kind === "video");
+    if (!receiver) return;
     let cancelled = false, timer: number;
     let last: {id:string; time:number; bytes:number; frames:number; dropped:number} | undefined;
     async function read() {
       try {
         const report = await pc.getStats();
         if (cancelled) return;
+        let found = false;
         report.forEach(s => {
           if (s.type !== "inbound-rtp" || (s.kind ?? s.mediaType) !== "video") return;
+          if (found || (receiver && s.trackIdentifier && s.trackIdentifier !== receiver.track.id)) return;
+          found = true;
           const pair = report.get(report.get(s.transportId)?.selectedCandidatePairId);
           const relay = pair && [pair.localCandidateId,pair.remoteCandidateId]
             .some(id => report.get(id)?.candidateType === "relay");
           const now = {id:s.id + "/" + s.ssrc + "/" + pair?.id, time:s.timestamp, bytes:s.bytesReceived,
             frames:s.framesDecoded, dropped:s.framesDropped};
+          const {loss,delay} = policy.read({id:now.id,time:now.time,packets:s.packetsReceived,lost:s.packetsLost,
+            emitted:s.jitterBufferEmittedCount,delay:s.jitterBufferDelay,jitter:s.jitter,freezes:s.freezeCount});
+          const applied = setPlayout(receiver,policy.target);
           const duration = last && last.id === now.id ? (now.time - last.time) / 1000 : 0;
           const valid = duration > 0 && duration < 5;
           function delta(field:"frames"|"bytes"|"dropped", divisor:number, places:number) {
@@ -50,7 +60,11 @@ export function VideoStats({pc, video}: {pc: RTCPeerConnection; video: React.Ref
             const value = (now[field] - last[field]) / divisor;
             return Number.isFinite(value) && value >= 0 ? value.toFixed(places) : missing;
           }
-          set({
+          if (expanded.current) set({
+            loss:loss != null ? (loss * 100).toFixed(2)+" %" : missing,
+            delay:delay != null && Number.isFinite(delay) ? delay.toFixed(1)+" мс" : missing,
+            target:applied ? policy.target+" мс" : "Авто",
+            jitter:Number.isFinite(s.jitter) ? (s.jitter*1000).toFixed(1)+" мс" : missing,
             codec:report.get(s.codecId)?.mimeType?.split("/")[1] ?? missing,
             size:s.frameWidth && s.frameHeight ? s.frameWidth+" × "+s.frameHeight : missing,
             route:pair ? relay ? "TURN" : "P2P" : missing,
@@ -60,20 +74,29 @@ export function VideoStats({pc, video}: {pc: RTCPeerConnection; video: React.Ref
           });
           last = now;
         });
-      } catch { if (!cancelled) { last = undefined; set(undefined); } }
+        if (!found) throw Error("No video statistics");
+      } catch {
+        if (!cancelled) {
+          policy.reset();
+          setPlayout(receiver,0);
+          last = undefined;
+          set(undefined);
+        }
+      }
       finally { if (!cancelled) timer = window.setTimeout(read,1000); }
     }
     void read();
     return () => { cancelled = true; clearTimeout(timer); };
-  },[pc,open]);
+  },[pc]);
   return <section className="video-metrics">
-    <button type="button" aria-expanded={open} onClick={() => { set(undefined); toggle(!open); }}>
+    <button type="button" aria-expanded={open} onClick={() => { set(undefined); expanded.current = !open; toggle(!open); }}>
       <Activity size={18}/>Статистика видео
     </button>
     {open && (values ? <dl>
       {Object.entries({"На вывод, FPS":presented,"Декодировано, FPS":values.fps,"Поток, Мбит/с":values.rate,
         "Связь, RTT":values.rtt,"Разрешение":values.size,"Кодек":values.codec,
-        "Маршрут":values.route,"Пропущено за интервал":values.dropped}).map(([label,value]) =>
+        "Потери":values.loss,"Джиттер":values.jitter,"Буфер, факт":values.delay,
+        "Буфер, запрос":values.target,"Маршрут":values.route,"Пропущено за интервал":values.dropped}).map(([label,value]) =>
           <div key={label}><dt>{label}</dt><dd>{value}</dd></div>)}
     </dl> : <p>Ожидаем статистику…</p>)}
   </section>;

@@ -107,6 +107,33 @@ with sync_playwright() as pw:
     }""")
     click(viewer,"Статистика видео")
     print("Live receiver metrics verified")
+    if not tickets and viewer.evaluate("'jitterBufferTarget' in RTCRtpReceiver.prototype"):
+        # Inject only counter data. The actual receiver, setter and UI remain live.
+        viewer.evaluate("""() => {
+          const read = RTCPeerConnection.prototype.getStats;
+          let packets = 100000;
+          window.testJitter = .035;
+          RTCPeerConnection.prototype.getStats = async function(...args) {
+            const report = await read.apply(this,args);
+            const copy = new Map(report);
+            for (const [id,s] of report) if (s.type === "inbound-rtp" && s.kind === "video") {
+              copy.set(id,{...s, jitter:window.testJitter, packetsReceived:packets+=100,
+                packetsLost:0,freezeCount:0});
+            }
+            return copy;
+          };
+          window.restoreStats = () => {RTCPeerConnection.prototype.getStats = read};
+        }""")
+        # Adapt even while the panel is closed.
+        viewer.wait_for_timeout(3500)
+        click(viewer,"Статистика видео")
+        target = viewer.locator(".video-metrics dt",has_text="Буфер, запрос").locator("..").locator("dd")
+        target.get_by_text("40 мс",exact=True).wait_for()
+        viewer.evaluate("window.testJitter = .002")
+        target.get_by_text("30 мс",exact=True).wait_for()
+        viewer.evaluate("restoreStats()")
+        click(viewer,"Статистика видео")
+        print("Simulated jitter rise and recovery verified")
     draw(viewer, host, "helper")
     draw(host, viewer, "owner")
     click(viewer, "Отменить штрих")
