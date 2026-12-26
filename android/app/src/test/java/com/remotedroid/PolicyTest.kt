@@ -5,6 +5,20 @@ import org.junit.Assert.*
 import org.junit.Test
 
 class PolicyTest {
+    @Test fun manualTextKeepsFullSizeAndReturnsToAutomaticLadder() {
+        val p = Profile.TEXT
+        assertEquals(1920 to 1080, captureDimensions(3840, 2160, p.scale))
+        assertEquals(30, p.fps)
+        assertEquals(Profile.BALANCED, p.automaticStart())
+        assertEquals(Profile.BALANCED, AutoQuality().sample(p, sample(0)))
+        for (other in Profile.entries.filter { it != p }) assertEquals(other, other.automaticStart())
+        val message = Quality(p.kbps, p.fps, p.scale)
+        assertEquals(message, decodeMsg(message.encode()))
+        val device = DeviceQuality()
+        device.sample(4, false)
+        assertEquals(Quality(800, 15, 2f), device.limit(message))
+    }
+
     @Test fun codecOrderKeepsFallbacks() {
         val codecs = listOf("VP8", "AV1", "H264", "VP9")
         assertEquals(listOf("AV1","H264","VP8","VP9"), codecs.sortedBy { codecRank(it, true) })

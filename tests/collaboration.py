@@ -11,7 +11,12 @@ def click(page, label):
 def draw(author, observer, color):
     click(author, "Рисовать")
     surface = author.locator(".ink-surface")
-    surface.scroll_into_view_if_needed()
+    author.wait_for_function("""() => {
+      const el = document.querySelector('.ink-surface[data-drawing=true]');
+      if (!el) return false;
+      const box = el.getBoundingClientRect();
+      return el.contains(document.elementFromPoint(box.x+box.width*.2, box.y+box.height*.25));
+    }""")
     box = surface.bounding_box()
     author.mouse.move(box["x"] + .2 * box["width"], box["y"] + .25 * box["height"])
     author.mouse.down()

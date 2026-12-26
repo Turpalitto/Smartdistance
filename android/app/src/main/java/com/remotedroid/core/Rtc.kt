@@ -206,7 +206,7 @@ class RtcPeer(
         val sender = pc.senders.firstOrNull { it.track()?.kind() == "video" } ?: return false
         val p = sender.parameters
         if (p.encodings.isEmpty()) return false
-        // Keep 60 fps as the ceiling for both motion profiles. Reduce scale first.
+        // The full-size 30 fps text profile favors legibility over cadence.
         p.degradationPreference = when {
             q.fps >= 60 -> RtpParameters.DegradationPreference.MAINTAIN_FRAMERATE
             q.scale > 1f -> RtpParameters.DegradationPreference.BALANCED

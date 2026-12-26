@@ -63,6 +63,7 @@ class AutoQuality {
         sample(profile, LinkStats(rttMs = rttMs, lossPct = lossPct, packets = packets))
 
     fun sample(profile: Profile, stats: LinkStats): Profile {
+        if (profile == Profile.TEXT) { reset(); return profile.automaticStart() }
         if (path.changed(stats) || (expected != null && expected != profile)) reset()
         expected = profile
         // Sparse updates on static screens are normal. Missing data breaks a streak.

@@ -90,6 +90,10 @@ enum class Profile(val kbps: Int, val fps: Int, val scale: Float) {
     BALANCED(6_000, 60, 1.3333334f),
     COMPACT(3_500, 60, 1.7777778f),
     SAVER(2_000, 30, 1.5f),
+    TEXT(6_000, 30, 1f);
+
+    // Text is a manual preference outside the automatic quality ladder.
+    fun automaticStart() = if (this == TEXT) BALANCED else this
 }
 
 /** Informational only. Only the host can grant or revoke access. */

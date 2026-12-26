@@ -225,6 +225,7 @@ fun RemoteScreen(vm: ControllerViewModel, onExit: () -> Unit) {
         val loss = if (st.packets == 0L) "—" else "%.1f%%".format(st.lossPct)
         val mode = when (ui.profile) {
             com.remotedroid.core.Profile.COMPACT -> "Компакт 60"
+            com.remotedroid.core.Profile.TEXT -> "Текст"
             com.remotedroid.core.Profile.SAVER -> "Экономия"
             com.remotedroid.core.Profile.BALANCED -> "Баланс"
             com.remotedroid.core.Profile.ULTRA -> "Плавность"
@@ -286,6 +287,7 @@ fun RemoteScreen(vm: ControllerViewModel, onExit: () -> Unit) {
                                     Profile.ULTRA to "Плавность · до 60 FPS",
                                     Profile.BALANCED to "Баланс · до 60 FPS",
                                     Profile.COMPACT to "Компакт · до 60 FPS",
+                                    Profile.TEXT to "Текст · чёткость до 30 FPS",
                                     Profile.SAVER to "Экономия · до 30 FPS",
                                 )
                                 options.forEach { (profile, label) ->

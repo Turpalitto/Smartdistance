@@ -22,6 +22,7 @@ export function PrivacyStudio({ channel, source, broadcast, stop }: {
   const start = useRef<() => ReturnType<typeof realtimeVideo>>(() => undefined);
   const paused = useRef(true);
   const economical = useRef(false);
+  const textPriority = useRef(false);
   const [limited, setLimited] = useState(false);
   const [live, setLive] = useState(false);
   const [count, setCount] = useState(0);
@@ -103,7 +104,7 @@ export function PrivacyStudio({ channel, source, broadcast, stop }: {
         sampler.drawImage(surface, 0, 0, WIDTH, HEIGHT);
         map.sample(sampler.getImageData(0, 0, WIDTH, HEIGHT).data);
         const track = output.current?.getVideoTracks()[0];
-        const hint = !economical.current && map.mode === "motion" && surface.width * surface.height > 1280 * 720 ? "motion" : "detail";
+        const hint = !textPriority.current && !economical.current && map.mode === "motion" && surface.width * surface.height > 1280 * 720 ? "motion" : "detail";
         if (track && track.contentHint !== hint) track.contentHint = hint;
       } catch {
         sampler = null;
@@ -137,7 +138,8 @@ export function PrivacyStudio({ channel, source, broadcast, stop }: {
       direct.current?.close();
       pause();
       setError("Видеоканал остановлен. Закройте показ и повторите в экономичном режиме.");
-    });
+    }, input => !paused.current && map.mode === "idle" &&
+      input.displayWidth === width && input.displayHeight === height ? 64 : 0);
     track.addEventListener("mute", pause);
     const hide = () => { if (document.hidden) pause(); };
     document.addEventListener("visibilitychange", hide);
@@ -183,6 +185,7 @@ export function PrivacyStudio({ channel, source, broadcast, stop }: {
         return;
       }
     }
+    direct.current?.discard();
     paused.current = false;
     output.current.getTracks().forEach(t => { t.enabled = true; });
     setLive(true);
@@ -215,6 +218,14 @@ export function PrivacyStudio({ channel, source, broadcast, stop }: {
       }}/>
       Экономия трафика · до 24 кадров/с
     </label>}
+    <label className="studio-limit">
+      <input type="checkbox" defaultChecked={textPriority.current} onChange={event => {
+        textPriority.current = event.target.checked;
+        const track = output.current?.getVideoTracks()[0];
+        if (track && textPriority.current) track.contentHint = "detail";
+      }}/>
+      Приоритет чёткости текста
+    </label>
     <div className="studio-tools">
       <button disabled={!count} onClick={() => { pause(); masks.current.pop(); redraw.current(); setCount(masks.current.length); }}><Undo2/>Убрать маску ({count})</button>
       <button onClick={stop}>Закрыть показ</button>

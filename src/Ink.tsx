@@ -59,6 +59,18 @@ export function Ink({ children, channel, host = false, live = true }: Props) {
   const lastPoint = useRef(-Infinity);
   const [, refresh] = useState(0);
 
+  // The sticky session header can cover the top of a mobile drawing surface.
+  useLayoutEffect(() => {
+    const layer = surface.current;
+    if (!layer || !enabled || !(drawing || pointing)) return;
+    const bounds = layer.getBoundingClientRect();
+    const header = layer.closest(".session")?.querySelector(".session-head");
+    const top = Math.max(0, header?.getBoundingClientRect().bottom ?? 0);
+    if (bounds.top < top || bounds.bottom > window.innerHeight) {
+      layer.scrollIntoView({block:"center", behavior:"instant"});
+    }
+  }, [enabled, drawing, pointing]);
+
   // The receiving video may be letterboxed. Match the actual picture, excluding bars.
   useLayoutEffect(() => {
     const area = stage.current!;

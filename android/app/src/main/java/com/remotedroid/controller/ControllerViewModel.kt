@@ -268,7 +268,7 @@ class ControllerViewModel(app: Application) : AndroidViewModel(app) {
         if (ui.value.phase != Phase.LIVE) return
         adaptation.reset()
         ui.update { it.copy(automatic = profile == null) }
-        setProfile(profile ?: ui.value.profile)
+        setProfile(profile ?: ui.value.profile.automaticStart())
     }
 
     private fun setProfile(p: Profile) {

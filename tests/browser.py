@@ -17,6 +17,12 @@ with sync_playwright() as pw:
         page.get_by_text("Ваш ID · В сети").wait_for()
         assert page.evaluate("document.body.scrollWidth <= innerWidth")
     host.evaluate("""() => {
+      window.writes = 0;
+      const write = WritableStreamDefaultWriter.prototype.write;
+      WritableStreamDefaultWriter.prototype.write = function(value) {
+        if (value instanceof VideoFrame) window.writes++;
+        return write.call(this,value);
+      };
       const src = window.src = document.createElement('canvas');
       src.width=400; src.height=200;
       const ctx = src.getContext('2d');
@@ -40,12 +46,20 @@ with sync_playwright() as pw:
     host.mouse.up()
     if os.getenv("SD_ECONOMY") == "1":
         host.get_by_role("checkbox", name="Экономия трафика", exact=False).check()
+    host.get_by_role("checkbox", name="Приоритет чёткости текста").check()
     click(host, "Начать показ")
     viewer.wait_for_function('document.querySelector("video")?.videoWidth===400')
     viewer.evaluate("""() => {
       const c = document.createElement('canvas');
       c.width=400; c.height=200;
       const ctx=c.getContext('2d');
+      window.textPixels = () => {
+        ctx.drawImage(document.querySelector('video'),0,0);
+        const pixels = ctx.getImageData(20,90,70,20).data;
+        let contrast = 0;
+        for (let i=1; i<pixels.length; i+=4) if (pixels[i]>110) contrast++;
+        return contrast;
+      };
       window.pixel = x => {
         ctx.drawImage(document.querySelector('video'),0,0);
         return [...ctx.getImageData(x,100,1,1).data];
@@ -56,6 +70,24 @@ with sync_playwright() as pw:
     print("WebRTC decoded pixels",viewer.evaluate("[pixel(10),pixel(200)]"))
     # Let motion analysis enter idle. A single final change must not be lost.
     host.wait_for_timeout(1400)
+    start = host.evaluate("writes")
+    host.wait_for_timeout(2000)
+    writes = host.evaluate("writes") - start
+    print("VideoFrame writes in two idle seconds", writes)
+    if os.getenv("SD_ECONOMY") != "1" and start > 0:
+        assert 0 < writes <= 35
+    assert viewer.evaluate("textPixels()") < 10
+    # A cursor and a short line of text outside the mask must survive an idle interval.
+    host.evaluate("""() => {
+      clearInterval(redTimer);
+      const ctx = src.getContext('2d');
+      ctx.fillStyle = 'white'; ctx.fillRect(7,94,7,12);
+      ctx.font = '13px sans-serif'; ctx.fillText('Текст 123', 20, 105);
+      raw.getVideoTracks()[0].requestFrame();
+    }""")
+    viewer.wait_for_function("pixel(10)[1]>170 && textPixels()>30")
+    print("Bright text pixels received", viewer.evaluate("textPixels()"))
+    assert viewer.evaluate("pixel(200)[0]<40")
     host.evaluate("""() => {
       clearInterval(redTimer);
       const ctx = src.getContext('2d');
