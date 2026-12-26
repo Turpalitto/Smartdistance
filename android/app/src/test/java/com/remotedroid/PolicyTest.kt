@@ -61,4 +61,70 @@ class PolicyTest {
         governor.reset(Profile.SAVER)
         assertEquals(2000, governor.sample(Profile.SAVER, high))
     }
+
+    @Test fun highButStableLatencyKeepsResolutionAndAllowsRecovery() {
+        val auto = AutoQuality()
+        val rate = RateCeiling()
+        val far = sample(0).copy(rttMs=290, kbps=9000, jitterMs=4)
+        repeat(60) { assertEquals(Profile.ULTRA, auto.sample(Profile.ULTRA, far)) }
+        repeat(2) { rate.sample(Profile.ULTRA, far.copy(lossPct=1.8f)) }
+        repeat(7) { assertEquals(9600, rate.sample(Profile.ULTRA, far)) }
+        assertEquals(10752, rate.sample(Profile.ULTRA, far))
+        repeat(9) { assertEquals(Profile.BALANCED, auto.sample(Profile.BALANCED, far)) }
+        assertEquals(Profile.ULTRA, auto.sample(Profile.BALANCED, far))
+    }
+
+    @Test fun queueAndRelativeLatencyReduceRateBeforeProfile() {
+        val rate = RateCeiling()
+        val auto = AutoQuality()
+        val p = Profile.ULTRA
+        val far = sample(0).copy(rttMs=270)
+        val building = far.copy(rttMs=330, jitterBufferMs=70)
+        rate.sample(p, far)
+        auto.sample(p, far)
+        assertEquals(12000, rate.sample(p, building))
+        assertEquals(9600, rate.sample(p, building))
+        repeat(2) { assertEquals(p, auto.sample(p, building)) }
+        assertEquals(Profile.BALANCED, auto.sample(p, building))
+    }
+
+    @Test fun newIcePairWithinSameRouteClearsEvidence() {
+        val rate = RateCeiling()
+        val auto = AutoQuality()
+        val p = Profile.ULTRA
+        val impaired = sample(0).copy(lossPct=5f)
+        for (epoch in 1L..8L) {
+            val changed = impaired.copy(pathEpoch=epoch)
+            assertEquals(p, auto.sample(p, changed))
+            assertEquals(12000, rate.sample(p, changed))
+        }
+        assertEquals(Profile.SAVER, auto.sample(p, impaired.copy(pathEpoch=8)))
+        assertEquals(9600, rate.sample(p, impaired.copy(pathEpoch=8)))
+    }
+
+    @Test fun transientDelayWithoutQueueDoesNotReduceQuality() {
+        val auto = AutoQuality()
+        val rate = RateCeiling()
+        repeat(60) {
+            val spike = sample(0).copy(rttMs=if (it % 5 == 0) 40 else 340)
+            assertEquals(Profile.ULTRA, auto.sample(Profile.ULTRA, spike))
+            assertEquals(12000, rate.sample(Profile.ULTRA, spike))
+        }
+    }
+
+    @Test fun codecPressureDoesNotTriggerBitrateProbes() {
+        val rate = RateCeiling()
+        val p = Profile.ULTRA
+        repeat(2) { rate.sample(p, sample(0).copy(lossPct=2f)) }
+        repeat(20) { assertEquals(9600, rate.sample(p, sample(0).copy(kbps=9000, encodeMs=20))) }
+        assertEquals(2000, rate.sample(Profile.SAVER, sample(0)))
+    }
+
+    @Test fun jitterPausesRecoveryButIsNotEnoughToCutResolution() {
+        val auto = AutoQuality()
+        val noisy = sample(0).copy(jitterMs=40)
+        repeat(60) { assertEquals(Profile.BALANCED, auto.sample(Profile.BALANCED, noisy)) }
+        repeat(9) { assertEquals(Profile.BALANCED, auto.sample(Profile.BALANCED, sample(0))) }
+        assertEquals(Profile.ULTRA, auto.sample(Profile.BALANCED, sample(0)))
+    }
 }

@@ -55,6 +55,8 @@ class SessionTest {
     @Test fun recoveryRequiresStableSamples() {
         val auto = AutoQuality()
         assertEquals(Profile.BALANCED, auto.sample(Profile.BALANCED, 250, 0f, 100))
+        // A distant path alone no longer counts as the first loss interval.
+        assertEquals(Profile.BALANCED, auto.sample(Profile.BALANCED, 80, 6f, 100))
         assertEquals(Profile.SAVER, auto.sample(Profile.BALANCED, 80, 6f, 100))
         repeat(15) { assertEquals(Profile.SAVER, auto.sample(Profile.SAVER, 0, 0f, 0)) }
         repeat(9) { assertEquals(Profile.SAVER, auto.sample(Profile.SAVER, 60, .2f, 100)) }

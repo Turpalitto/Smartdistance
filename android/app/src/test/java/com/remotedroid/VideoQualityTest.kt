@@ -51,14 +51,15 @@ class VideoQualityTest {
     private fun report(
         time: Long, bytes: Long, received: Long, lost: Long?,
         delay: Double = .0, emitted: Long = 0, freezes: Long = 0, ssrc: Long = 12L,
+        pair: String = "active", jitter: Double = .0123,
     ): RTCStatsReport {
         val stats = mutableMapOf<String, RTCStats>()
         fun add(type: String, id: String, vararg pairs: Pair<String, Any>) {
             stats[id] = RTCStats(time, type, id, mapOf(*pairs))
         }
         add("codec", "video-codec", "mimeType" to "video/AV1")
-        add("transport", "transport", "selectedCandidatePairId" to "active")
-        add("candidate-pair", "active", "currentRoundTripTime" to .025, "state" to "succeeded",
+        add("transport", "transport", "selectedCandidatePairId" to pair)
+        add("candidate-pair", pair, "currentRoundTripTime" to .025, "state" to "succeeded",
             "localCandidateId" to "local", "remoteCandidateId" to "remote")
         add("candidate-pair", "stale", "nominated" to true, "state" to "succeeded",
             "currentRoundTripTime" to .8)
@@ -68,7 +69,7 @@ class VideoQualityTest {
             "kind" to "video", "codecId" to "video-codec", "transportId" to "transport", "ssrc" to ssrc,
             "bytesReceived" to bytes, "packetsReceived" to received,
             "jitterBufferDelay" to delay, "jitterBufferEmittedCount" to emitted,
-            "freezeCount" to freezes,
+            "freezeCount" to freezes, "jitter" to jitter,
             "totalDecodeTime" to (emitted * 0.012), "framesDecoded" to emitted,
         )
         if (lost != null) inbound["packetsLost"] = lost
@@ -181,5 +182,21 @@ class VideoQualityTest {
         val slow = meter.sample(3_200_000_000L)
         assertEquals(25.0, slow.fps, .01)
         assertEquals(40, slow.p95Ms)
+    }
+
+    @Test fun sameTypeNewPairResetsMeterAndJitterUsesMilliseconds() {
+        val meter = VideoMeter(false)
+        val first = meter.read(report(1_000_000, 10, 1, 0))
+        val next = meter.read(report(2_000_000, 1000, 100, 0))
+        assertEquals(first.pathEpoch, next.pathEpoch)
+        assertEquals(12, next.jitterMs)
+        val changed = meter.read(report(3_000_000, 2000, 200, 0, pair="another", jitter=Double.NaN))
+        assertEquals(next.route, changed.route)
+        assertNotEquals(next.pathEpoch, changed.pathEpoch)
+        assertEquals(0L, changed.packets)
+        assertNull(changed.jitterMs)
+        val fresh = meter.read(report(4_000_000, 3000, 300, 0, pair="another"))
+        assertEquals(changed.pathEpoch, fresh.pathEpoch)
+        assertEquals(100L, fresh.packets)
     }
 }

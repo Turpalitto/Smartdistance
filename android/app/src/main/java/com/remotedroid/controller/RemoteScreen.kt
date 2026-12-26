@@ -242,7 +242,7 @@ fun RemoteScreen(vm: ControllerViewModel, onExit: () -> Unit) {
             st.encodeMs?.let { ms ->
                 add(listOfNotNull("Кодирование $ms мс", st.sendQueueMs?.let { "Отправка $it мс" }).joinToString(" · "))
             }
-            add(listOfNotNull("Потери $loss", st.jitterBufferMs?.let { "Буфер $it мс" },
+            add(listOfNotNull("Потери $loss", st.jitterMs?.let { "Джиттер $it мс" }, st.jitterBufferMs?.let { "Буфер $it мс" },
                 st.decodeMs?.let { "Декод. $it мс" }, st.freezes?.takeIf { it > 0 }?.let { "Зависаний $it" }).joinToString(" · "))
         }
         var details by remember { mutableStateOf(false) }
