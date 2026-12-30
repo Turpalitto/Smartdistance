@@ -46,6 +46,7 @@ export function sessionLink(c: DataConnection, allowed: () => boolean) {
   const handlers = new Set<(frame: string) => void>();
   function valid(frame: string) {
     return (frame.startsWith("file:") && frame.length <= 14000)
+      || (frame.startsWith("doc:") && frame.length <= 12100)
       || (frame.startsWith("lens:") && frame.length <= 4200)
       || (frame.startsWith("ink:") && frame.length <= 1024);
   }

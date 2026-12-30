@@ -998,3 +998,9 @@ textarea::placeholder {
   image-rendering: pixelated; cursor: default; touch-action: auto;
 }
 .focus-lens button { color: white; border: 1px solid #8199ae; min-height: 44px; border-radius: 12px; }
+.document-status {
+  display: block;
+  margin: 0 0 10px 28px;
+  color: #35527c;
+  font-variant-numeric: tabular-nums;
+}

@@ -33,3 +33,12 @@
   .ink-tools > button[aria-pressed] { min-width: 82px; }
   .ink-tools > button[aria-pressed] > svg { display: none; }
 }
+.ink-stage > canvas.document-layer {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  pointer-events: none;
+  object-fit: contain;
+}
+.document-layer[hidden] { display: none; }

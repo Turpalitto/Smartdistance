@@ -1,3 +1,4 @@
+import { useDocumentSender } from "./DocumentLayer";
 import { ShareLens } from "./Lens";
 import { realtimeVideo } from "./realtimeVideo";
 import { MotionMap, WIDTH, HEIGHT } from "./motion";
@@ -34,12 +35,22 @@ export function PrivacyStudio({ channel, source, broadcast, stop }: {
   const lensEnabled = useRef(false);
   const lensActive = useCallback(()=>lensEnabled.current && !paused.current && !drawing.current &&
     source.active && source.getVideoTracks()[0]?.readyState === "live" && !source.getVideoTracks()[0].muted,[source]);
+  const [documents,setDocuments] = useState(false);
+  const documentEnabled = useRef(false);
+  const moving = useRef(false);
+  const canSendDocument = useCallback(()=>documentEnabled.current && !paused.current &&
+    !moving.current && !drawing.current && source.active &&
+    source.getVideoTracks()[0]?.readyState === "live" && !source.getVideoTracks()[0].muted,[source]);
+  const documentStatus = useDocumentSender(channel,canvas,documents && live,canSendDocument);
   function closeLens() {
     lensEnabled.current = false;
     setLens(false);
   }
   function pause() {
     closeLens();
+    documentEnabled.current = false;
+    setDocuments(false);
+    moving.current = false;
     paused.current = true;
     if (direct.current) direct.current.blank();
     else output.current?.getTracks().forEach(t => { t.enabled = false; });
@@ -113,6 +124,7 @@ export function PrivacyStudio({ channel, source, broadcast, stop }: {
       try {
         sampler.drawImage(surface, 0, 0, WIDTH, HEIGHT);
         map.sample(sampler.getImageData(0, 0, WIDTH, HEIGHT).data);
+        moving.current = map.mode === "motion";
         const track = output.current?.getVideoTracks()[0];
         const hint = !textPriority.current && !economical.current && map.mode === "motion" && surface.width * surface.height > 1280 * 720 ? "motion" : "detail";
         if (track && track.contentHint !== hint) track.contentHint = hint;
@@ -136,7 +148,7 @@ export function PrivacyStudio({ channel, source, broadcast, stop }: {
       const composite = masks.current.length > 0 || surface.width !== input.displayWidth ||
         surface.height !== input.displayHeight;
       const now = performance.now();
-      if (changed || composite || lensEnabled.current || now - previewAt >= 100) {
+      if (changed || composite || lensEnabled.current || (documentEnabled.current && !moving.current) || now - previewAt >= 100) {
         if (!frame(input)) return null;
         previewAt = now;
         sampleMotion(now);
@@ -236,6 +248,14 @@ export function PrivacyStudio({ channel, source, broadcast, stop }: {
       }}/>
       Приоритет чёткости текста
     </label>
+    {live && typeof CompressionStream !== "undefined" && <label className="studio-limit">
+      <input type="checkbox" checked={documents} onChange={event=>{
+        documentEnabled.current = event.target.checked;
+        setDocuments(event.target.checked);
+      }}/>
+      Чёткий документ · весь экран, дополнительный трафик
+    </label>}
+    {live && documents && <small className="document-status">{documentStatus}</small>}
     {live && lens && <ShareLens channel={channel} surface={canvas} active={lensActive} stop={closeLens}/>}
     <div className="studio-tools">
       {live && !lens && <button type="button" onClick={()=>{lensEnabled.current=true; setLens(true);}}>

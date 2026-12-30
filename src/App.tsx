@@ -1,3 +1,4 @@
+import { DocumentLayer } from "./DocumentLayer";
 import { ViewLens } from "./Lens";
 import { VideoStats } from "./VideoStats";
 import { Ink } from "./Ink";
@@ -266,6 +267,7 @@ function App() {
           ) : r.stream ? (
             <Ink channel={r.channel}>
               <video autoPlay muted playsInline controls ref={video} />
+              <DocumentLayer channel={r.channel}/>
             </Ink>
           ) : r.outgoing ? (
             <p>Ожидание трансляции собеседника…</p>

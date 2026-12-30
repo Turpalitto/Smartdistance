@@ -77,6 +77,13 @@ with sync_playwright() as pw:
     if os.getenv("SD_ECONOMY") != "1" and start > 0:
         assert 0 < writes <= 35
     assert viewer.evaluate("textPixels()") < 10
+    document_mode = host.get_by_role("checkbox", name="Чёткий документ", exact=False)
+    layer = viewer.locator(".document-layer")
+    assert not layer.is_visible()
+    document_mode.check()
+    layer.wait_for(state="visible")
+    assert layer.evaluate("el => [el.width,el.height]") == [400,200]
+    assert layer.evaluate("el=>[...el.getContext('2d').getImageData(200,100,1,1).data]") == [16,24,44,255]
     click(host, "Показать лупу")
     lens = viewer.get_by_label("Увеличенный фрагмент")
     lens.wait_for(state="visible")
@@ -112,6 +119,27 @@ with sync_playwright() as pw:
     actual = lens.evaluate("el => [...el.getContext('2d').getImageData(0,0,192,96).data]")
     assert actual == expected
     print("Lossless lens pixels and mask verified")
+    viewer.wait_for_function("""() => document.querySelector('.document-layer')
+      .getContext('2d').getImageData(10,100,1,1).data[1]>170""")
+    full = host.evaluate("""() => document.querySelector('.ink-stage canvas').toDataURL()""")
+    assert layer.evaluate("el => el.toDataURL()") == full
+    host.get_by_text("Блоков доставлено", exact=False).wait_for()
+    # The one-shot update above reached both peers. Keep this synthetic
+    # capture alive during the toggle test: Chrome can mute an idle canvas.
+    # A real mute must still pause the share and disable the extra layer.
+    host.evaluate("""() => {
+      const ctx=src.getContext('2d');
+      window.redTimer=setInterval(()=>{
+        ctx.fillStyle="red"; ctx.fillRect(0,0,1,1);
+        raw.getVideoTracks()[0].requestFrame();
+      }, 100);
+    }""")
+    document_mode.uncheck()
+    layer.wait_for(state="hidden")
+    document_mode.check()
+    layer.wait_for(state="visible")
+    assert layer.evaluate("el => el.toDataURL()") == full
+    print("All document pixels and mask verified")
     print("Bright text pixels received", viewer.evaluate("textPixels()"))
     assert viewer.evaluate("pixel(200)[0]<40")
     host.evaluate("""() => {
@@ -122,17 +150,23 @@ with sync_playwright() as pw:
     }""")
     viewer.wait_for_function('pixel(10)[2]>200')
     assert viewer.evaluate("pixel(200)[2]<80")
+    layer.wait_for(state="hidden")
+    print("Large update fell back to video")
     host.evaluate("""() => {
       const ctx=src.getContext('2d');
       window.redTimer=setInterval(()=>{ctx.fillStyle='red';ctx.fillRect(0,0,500,500)},35);
     }""")
     viewer.wait_for_function('pixel(10)[0]>200')
+    layer.wait_for(state="visible")
     click(host, "Пауза")
+    layer.wait_for(state="hidden")
+    assert layer.evaluate("el=>el.width") == 1
     viewer.wait_for_function("pixel(10)[0]<20")
     lens.wait_for(state="hidden")
     assert viewer.evaluate("lensPixel(10)") == [0,0,0,0]
     click(host, "Продолжить показ")
     assert not lens.is_visible()
+    assert not document_mode.is_checked()
     viewer.wait_for_function("pixel(10)[0]>200")
     host.evaluate("src.width=480")
     viewer.wait_for_function("pixel(10)[0]<20")
