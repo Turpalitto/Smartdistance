@@ -1,14 +1,15 @@
+import { ShareLens } from "./Lens";
 import { realtimeVideo } from "./realtimeVideo";
 import { MotionMap, WIDTH, HEIGHT } from "./motion";
 import { Ink, type InkChannel } from "./Ink";
-import { useEffect, useRef, useState, type PointerEvent } from "react";
+import { useCallback, useEffect, useRef, useState, type PointerEvent } from "react";
 import { Pause, Play, ShieldCheck, Undo2 } from "lucide-react";
 
 type Point = { x: number; y: number };
 type Mask = { start: Point; end: Point };
 
 export function PrivacyStudio({ channel, source, broadcast, stop }: {
-  channel: InkChannel;
+  channel: InkChannel & { buffered: () => number };
   source: MediaStream;
   broadcast: (stream: MediaStream) => boolean;
   stop: () => void;
@@ -29,7 +30,16 @@ export function PrivacyStudio({ channel, source, broadcast, stop }: {
   const [ready, setReady] = useState(false);
   const [error, setError] = useState("");
 
+  const [lens,setLens] = useState(false);
+  const lensEnabled = useRef(false);
+  const lensActive = useCallback(()=>lensEnabled.current && !paused.current && !drawing.current &&
+    source.active && source.getVideoTracks()[0]?.readyState === "live" && !source.getVideoTracks()[0].muted,[source]);
+  function closeLens() {
+    lensEnabled.current = false;
+    setLens(false);
+  }
   function pause() {
+    closeLens();
     paused.current = true;
     if (direct.current) direct.current.blank();
     else output.current?.getTracks().forEach(t => { t.enabled = false; });
@@ -126,7 +136,7 @@ export function PrivacyStudio({ channel, source, broadcast, stop }: {
       const composite = masks.current.length > 0 || surface.width !== input.displayWidth ||
         surface.height !== input.displayHeight;
       const now = performance.now();
-      if (changed || composite || now - previewAt >= 100) {
+      if (changed || composite || lensEnabled.current || now - previewAt >= 100) {
         if (!frame(input)) return null;
         previewAt = now;
         sampleMotion(now);
@@ -226,7 +236,11 @@ export function PrivacyStudio({ channel, source, broadcast, stop }: {
       }}/>
       Приоритет чёткости текста
     </label>
+    {live && lens && <ShareLens channel={channel} surface={canvas} active={lensActive} stop={closeLens}/>}
     <div className="studio-tools">
+      {live && !lens && <button type="button" onClick={()=>{lensEnabled.current=true; setLens(true);}}>
+        Показать лупу
+      </button>}
       <button disabled={!count} onClick={() => { pause(); masks.current.pop(); redraw.current(); setCount(masks.current.length); }}><Undo2/>Убрать маску ({count})</button>
       <button onClick={stop}>Закрыть показ</button>
     </div>

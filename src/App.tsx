@@ -1,3 +1,4 @@
+import { ViewLens } from "./Lens";
 import { VideoStats } from "./VideoStats";
 import { Ink } from "./Ink";
 import { Voice } from "./Voice";
@@ -274,6 +275,7 @@ function App() {
               Показать экран
             </button>
           )}
+          {r.stream && <ViewLens channel={r.channel}/>}
           {r.stream && r.videoPeer && <VideoStats pc={r.videoPeer} video={video}/>}
           {r.voicePeer && r.voiceConnection && (
             <Voice key={r.other} peer={r.voicePeer} connection={r.voiceConnection} outgoing={r.outgoing}/>

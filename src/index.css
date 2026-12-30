@@ -979,3 +979,22 @@ textarea::placeholder {
 .video-metrics dl { display: grid; grid-template-columns: repeat(auto-fit,minmax(135px,1fr)); padding: 16px; gap: 14px; border-radius: 16px; background: #112944; color: #fff; }
 .video-metrics dt { color: #c4d6ea; font-size: 12px; }
 .video-metrics dd { color: #61f1cc; font-variant-numeric: tabular-nums; font-size: 18px; font-weight: 650; }
+
+.focus-lens:not([hidden]) {
+  display: grid;
+  gap: 10px;
+  margin: 12px 0;
+  padding: 14px;
+  border-radius: 16px;
+  background: #102640;
+  color: #f4f8ff;
+}
+.focus-lens strong { display: flex; align-items: center; gap: 8px; font-size: 15px; }
+.focus-lens label { display: grid; gap: 4px; font-size: 13px; }
+.focus-lens input { width: 100%; accent-color: #62ecd1; min-height: 28px; }
+.focus-lens small { color: #a4e7df; }
+.focus-lens canvas, .studio .focus-lens canvas {
+  width: min(384px,100%); height: auto; margin: auto;
+  image-rendering: pixelated; cursor: default; touch-action: auto;
+}
+.focus-lens button { color: white; border: 1px solid #8199ae; min-height: 44px; border-radius: 12px; }

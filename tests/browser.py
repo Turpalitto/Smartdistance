@@ -77,6 +77,26 @@ with sync_playwright() as pw:
     if os.getenv("SD_ECONOMY") != "1" and start > 0:
         assert 0 < writes <= 35
     assert viewer.evaluate("textPixels()") < 10
+    click(host, "Показать лупу")
+    lens = viewer.get_by_label("Увеличенный фрагмент")
+    lens.wait_for(state="visible")
+    viewer.evaluate("""() => {
+      window.lensPixel = x => [...document.querySelector('.focus-lens canvas')
+        .getContext('2d').getImageData(x,48,1,1).data];
+    }""")
+    assert viewer.evaluate("lensPixel(96)") == [16,24,44,255]
+    host.get_by_label("По горизонтали").press("Home")
+    viewer.wait_for_function("lensPixel(10)[0]>200")
+    assert viewer.evaluate("lensPixel(150)") == [16,24,44,255]
+    click(host,"Выключить лупу")
+    lens.wait_for(state="hidden")
+    assert viewer.evaluate("lensPixel(10)") == [0,0,0,0]
+    click(host,"Показать лупу")
+    lens.wait_for(state="visible")
+    host.get_by_label("По горизонтали").press("Home")
+    viewer.wait_for_function("lensPixel(10)[0]>200")
+    assert viewer.evaluate("document.body.scrollWidth <= innerWidth")
+    assert host.evaluate("document.body.scrollWidth <= innerWidth")
     # A cursor and a short line of text outside the mask must survive an idle interval.
     host.evaluate("""() => {
       clearInterval(redTimer);
@@ -86,6 +106,12 @@ with sync_playwright() as pw:
       raw.getVideoTracks()[0].requestFrame();
     }""")
     viewer.wait_for_function("pixel(10)[1]>170 && textPixels()>30")
+    viewer.wait_for_function("lensPixel(10)[1]>170")
+    expected = host.evaluate("""() => [...document.querySelector('.ink-stage canvas')
+        .getContext('2d').getImageData(0,52,192,96).data]""")
+    actual = lens.evaluate("el => [...el.getContext('2d').getImageData(0,0,192,96).data]")
+    assert actual == expected
+    print("Lossless lens pixels and mask verified")
     print("Bright text pixels received", viewer.evaluate("textPixels()"))
     assert viewer.evaluate("pixel(200)[0]<40")
     host.evaluate("""() => {
@@ -103,7 +129,10 @@ with sync_playwright() as pw:
     viewer.wait_for_function('pixel(10)[0]>200')
     click(host, "Пауза")
     viewer.wait_for_function("pixel(10)[0]<20")
+    lens.wait_for(state="hidden")
+    assert viewer.evaluate("lensPixel(10)") == [0,0,0,0]
     click(host, "Продолжить показ")
+    assert not lens.is_visible()
     viewer.wait_for_function("pixel(10)[0]>200")
     host.evaluate("src.width=480")
     viewer.wait_for_function("pixel(10)[0]<20")
